@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Area, Bar, ComposedChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { Check, Trash2, PiggyBank, HandCoins, Percent, ArrowRightLeft, RefreshCw, TrendingUp, ChevronDown, ChevronUp, Calculator } from 'lucide-react';
+import { Check, Trash2, Pencil, PiggyBank, HandCoins, Percent, ArrowRightLeft, RefreshCw, TrendingUp, ChevronDown, ChevronUp, X } from 'lucide-react';
 import { Card, ChartTip, Empty, Field, Segmented, inputCls, cx } from './ui';
 import { useVault } from './VaultContext';
 import type { PeriodRet } from './calc';
@@ -38,8 +38,7 @@ export interface ComputedProfitRow {
 
 export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: PeriodRet[]; nav: number; netDeposits: number }) {
   const { months, saveMonth, deleteMonth, settings } = useVault();
-  const partner = settings.partner.enabled;
-  const partnerName = settings.partner.name || 'لولو';
+  const partnerName = settings.partner.name || 'الشريك';
 
   // النسب الافتراضية: 60% لحصتي / 40% للشريك (أو حسب الإعدادات)
   const partnerSharePct = settings.partner.profitShare ?? 40;
@@ -47,13 +46,15 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
   const partnerToMineRatio = partnerSharePct > 0 ? mySharePct / partnerSharePct : 1.5; // 60 / 40 = 1.5
   const mineToPartnerRatio = mySharePct > 0 ? partnerSharePct / mySharePct : 2 / 3; // 40 / 60 = 0.6667
 
+  const formRef = useRef<HTMLDivElement>(null);
   const [month, setMonth] = useState(monthNow());
   const [chartView, setChartView] = useState<ChartView>('compare');
   const [autoSync, setAutoSync] = useState(true);
   const [manualMineOverride, setManualMineOverride] = useState(false);
   const [showRetained, setShowRetained] = useState(false);
-  const [showCalc, setShowCalc] = useState(false);
+  const [savedFlash, setSavedFlash] = useState(false);
   const [f, setF] = useState({
+    totalMonth: '',
     retainedMine: '',
     retainedPartner: '',
     distributedMine: '',
@@ -61,6 +62,7 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
     note: '',
   });
   const n = (s: string) => parseFloat(s) || 0;
+  const isEditingExisting = useMemo(() => months.some(m => m.id === month), [months, month]);
 
   // ───────── المحرك الذكي: الترحيل التلقائي للمجنب + القياس التلقائي 60/40 لحصتي ─────────
   const computedRows = useMemo<ComputedProfitRow[]>(() => {
@@ -143,25 +145,35 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
     return reserve;
   }, [months, month]);
 
-  // تحميل بيانات الشهر عند اختياره
-  const load = (id: string) => {
+  // تحميل بيانات الشهر عند اختياره أو الضغط على تعديل
+  const load = (id: string, scrollToForm = false) => {
     setMonth(id);
     const row = computedRows.find(x => x.id === id);
     const raw = months.find(x => x.id === id);
     if (raw && row) {
-      setManualMineOverride(Boolean(raw.manualMine));
+      const isManual = Boolean(raw.manualMine);
+      setManualMineOverride(isManual);
+      setAutoSync(!isManual);
       setShowRetained(Boolean(raw.retainedPartner > 0 || raw.retainedMine > 0));
+      const dMine = row.effectiveDistributedMine || 0;
+      const dPart = raw.distributedPartner || 0;
+      const tot = dMine + dPart + (raw.retainedPartner || 0) + (row.effectiveRetainedMine || 0);
       setF({
+        totalMonth: tot > 0 ? String(Math.round(tot)) : '',
         retainedMine: String(row.effectiveRetainedMine || ''),
         retainedPartner: String(raw.retainedPartner || ''),
-        distributedMine: String(row.effectiveDistributedMine || ''),
-        distributedPartner: String(raw.distributedPartner || ''),
+        distributedMine: String(dMine || ''),
+        distributedPartner: String(dPart || ''),
         note: raw.note ?? '',
       });
     } else {
       setManualMineOverride(false);
+      setAutoSync(true);
       setShowRetained(false);
-      setF({ retainedMine: '', retainedPartner: '', distributedMine: '', distributedPartner: '', note: '' });
+      setF({ totalMonth: '', retainedMine: '', retainedPartner: '', distributedMine: '', distributedPartner: '', note: '' });
+    }
+    if (scrollToForm) {
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
   };
 
@@ -171,36 +183,55 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [months.length]);
 
-  // تحديث الحقول مع الحساب التبادلي التلقائي (60% لي ↔ 40% للشريك) مع احترام التعديل اليدوي
-  // ملاحظة جوهرية: المجنب اليدوي للشريك هو جزء أصيل من ربح الشريك في ذلك الشهر قررنا عدم توزيعه ليرحل،
-  // وبالتالي أرباحي (60%) في نفس الشهر تُحسب مقابل مجموع (الموزع لـ لولو + المجنب اليدوي لـ لولو) معاً!
-  // أما في شهور الترحيل التلقائي (حيث المجنب اليدوي = 0) فتُحسب أرباحي (60%) مقابل الموزع فقط.
+  // تحديث الحقول مع الحساب التبادلي الثلاثي (الإجمالي 100% ↔ الشريك 40% ↔ ربحي 60%) أو الإدخال اليدوي الحر
   const handleFieldChange = (
-    k: 'retainedMine' | 'retainedPartner' | 'distributedMine' | 'distributedPartner',
+    k: 'totalMonth' | 'retainedMine' | 'retainedPartner' | 'distributedMine' | 'distributedPartner',
     val: string
   ) => {
     const num = parseFloat(val) || 0;
     setF(prev => {
       const next = { ...prev, [k]: val };
-      if (!partner || !autoSync) return next;
 
+      if (k === 'totalMonth') {
+        if (autoSync) {
+          setManualMineOverride(false);
+          next.distributedPartner = num > 0 ? String(Math.round(num * (partnerSharePct / 100))) : '';
+          next.distributedMine = num > 0 ? String(Math.round(num * (mySharePct / 100))) : '';
+        }
+        return next;
+      }
+
+      if (!autoSync) {
+        // الوضع اليدوي الحر: نحترم كل حقل كما أدخله المستخدم ونحدّث الإجمالي تلقائياً كمجموع
+        setManualMineOverride(true);
+        const sum =
+          (k === 'distributedMine' ? num : n(prev.distributedMine)) +
+          (k === 'distributedPartner' ? num : n(prev.distributedPartner)) +
+          (k === 'retainedMine' ? num : n(prev.retainedMine)) +
+          (k === 'retainedPartner' ? num : n(prev.retainedPartner));
+        next.totalMonth = sum > 0 ? String(Math.round(sum)) : '';
+        return next;
+      }
+
+      // الوضع التلقائي (60/40): أي تعديل في الشريك يحسب حصتي والإجمالي، وأي تعديل في حصتي يحسب الشريك والإجمالي
+      setManualMineOverride(false);
       if (k === 'distributedPartner' || k === 'retainedPartner') {
-        const distP = k === 'distributedPartner' ? num : (parseFloat(prev.distributedPartner) || 0);
-        const rawRetP = k === 'retainedPartner' ? num : (parseFloat(prev.retainedPartner) || 0);
+        const distP = k === 'distributedPartner' ? num : n(prev.distributedPartner);
+        const rawRetP = k === 'retainedPartner' ? num : n(prev.retainedPartner);
         const totalPartnerMonth = distP + rawRetP;
-        if (!manualMineOverride) {
-          next.distributedMine = totalPartnerMonth > 0 ? String(Math.round(totalPartnerMonth * partnerToMineRatio)) : '';
-        }
+        const calcMine = totalPartnerMonth > 0 ? Math.round(totalPartnerMonth * partnerToMineRatio) : 0;
+        next.distributedMine = calcMine > 0 ? String(calcMine) : '';
+        const tot = totalPartnerMonth + calcMine;
+        next.totalMonth = tot > 0 ? String(Math.round(tot)) : '';
       } else if (k === 'distributedMine') {
-        // إذا أدخل المستخدم حصته بيده: لو كان حقل الشريك فارغاً نحسب الشريك تلقائياً، وإلا نعتبره تخصيصاً يدوياً لحصته ونحترمه
-        const curPartnerTotal = (parseFloat(prev.distributedPartner) || 0) + (parseFloat(prev.retainedPartner) || 0);
-        if (curPartnerTotal === 0) {
-          next.distributedPartner = num > 0 ? String(Math.round(num * mineToPartnerRatio)) : '';
-        } else {
-          setManualMineOverride(true);
-        }
+        const calcPartner = num > 0 ? Math.round(num * mineToPartnerRatio) : 0;
+        next.distributedPartner = calcPartner > 0 ? String(calcPartner) : '';
+        const tot = num + calcPartner + n(prev.retainedPartner) + n(prev.retainedMine);
+        next.totalMonth = tot > 0 ? String(Math.round(tot)) : '';
       } else if (k === 'retainedMine') {
         setManualMineOverride(true);
+        const tot = n(prev.distributedMine) + n(prev.distributedPartner) + n(prev.retainedPartner) + num;
+        next.totalMonth = tot > 0 ? String(Math.round(tot)) : '';
       }
       return next;
     });
@@ -213,9 +244,11 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
       retainedPartner: n(f.retainedPartner),
       distributedMine: n(f.distributedMine),
       distributedPartner: n(f.distributedPartner),
-      manualMine: manualMineOverride,
+      manualMine: !autoSync || manualMineOverride,
       note: f.note || undefined,
     });
+    setSavedFlash(true);
+    setTimeout(() => setSavedFlash(false), 1800);
   };
 
   // زرار مزامنة وتوليد أرباحي القياسية لكل الشهور السابقة بضغطة واحدة في قاعدة البيانات
@@ -327,13 +360,27 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
       )}
 
       {/* جزآن متساويان في الارتفاع والحجم: تسجيل الشهر + الشارت التحليلي */}
-      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 items-stretch">
-        {/* الفورم الذكي المدمج لتسجيل الشهر */}
+      <div ref={formRef} className="grid grid-cols-1 lg:grid-cols-5 gap-4 items-stretch">
+        {/* الفورم الذكي المدمج لتسجيل وتعديل أرباح الشهر */}
         <Card
-          title="تسجيل الشهر"
-          className="lg:col-span-2 flex flex-col justify-between"
+          title={isEditingExisting ? `تعديل ${monthLabel(month)}` : 'تسجيل الشهر'}
+          className={cx(
+            'lg:col-span-2 flex flex-col justify-between transition-all',
+            isEditingExisting && 'ring-2 ring-amber-500/40'
+          )}
           right={
             <div className="flex items-center gap-1.5">
+              {isEditingExisting && (
+                <button
+                  type="button"
+                  onClick={() => load(monthNow())}
+                  title="العودة للشهر الحالي"
+                  className="flex items-center gap-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 px-2 py-1 text-[10px] font-black transition"
+                >
+                  <X className="w-3 h-3" />
+                  <span>إلغاء</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={syncAllHistoricalMine}
@@ -341,24 +388,54 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
                 className="flex items-center gap-1 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 px-2 py-1 text-[10px] font-black transition"
               >
                 <RefreshCw className="w-3 h-3" />
-                <span>مزامنة 60%</span>
+                <span>مزامنة</span>
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAutoSync(s => !s);
-                  if (!autoSync) setManualMineOverride(false);
-                }}
-                className={cx(
-                  'flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-black border transition',
-                  autoSync && !manualMineOverride
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-500'
-                )}
-              >
-                <ArrowRightLeft className="w-3 h-3" />
-                <span>{autoSync && !manualMineOverride ? `${mySharePct}/${partnerSharePct}` : 'يدوي'}</span>
-              </button>
+              {/* تبديل واضح بين التوزيع التلقائي 60/40 والإدخال اليدوي */}
+              <div className="flex rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5 text-[10px] font-black">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoSync(true);
+                    setManualMineOverride(false);
+                    const totalVal = n(f.totalMonth);
+                    const pVal = n(f.distributedPartner) + n(f.retainedPartner);
+                    const mVal = n(f.distributedMine);
+                    if (pVal > 0) {
+                      const calcM = Math.round(pVal * partnerToMineRatio);
+                      setF(s => ({ ...s, distributedMine: String(calcM), totalMonth: String(Math.round(pVal + calcM)) }));
+                    } else if (mVal > 0) {
+                      const calcP = Math.round(mVal * mineToPartnerRatio);
+                      setF(s => ({ ...s, distributedPartner: String(calcP), totalMonth: String(Math.round(mVal + calcP)) }));
+                    } else if (totalVal > 0) {
+                      setF(s => ({
+                        ...s,
+                        distributedPartner: String(Math.round(totalVal * (partnerSharePct / 100))),
+                        distributedMine: String(Math.round(totalVal * (mySharePct / 100))),
+                      }));
+                    }
+                  }}
+                  className={cx(
+                    'flex items-center gap-1 rounded-md px-2 py-0.5 transition',
+                    autoSync ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                  )}
+                >
+                  <ArrowRightLeft className="w-2.5 h-2.5" />
+                  <span>{mySharePct}/{partnerSharePct}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoSync(false);
+                    setManualMineOverride(true);
+                  }}
+                  className={cx(
+                    'rounded-md px-2 py-0.5 transition',
+                    !autoSync ? 'bg-amber-500 text-white shadow-xs' : 'text-slate-500 hover:text-slate-700 dark:hover:text-slate-200'
+                  )}
+                >
+                  يدوي
+                </button>
+              </div>
             </div>
           }
         >
@@ -368,7 +445,7 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
               <div className="flex-1">
                 <input type="month" value={month} onChange={e => load(e.target.value)} className={cx(inputCls, '!py-2 text-xs font-black')} />
               </div>
-              {partner && carryIntoSelectedMonth > 0 && (
+              {carryIntoSelectedMonth > 0 && (
                 <div className="flex items-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-2.5 py-2 text-[10px] font-black text-violet-600 dark:text-violet-300 shrink-0" title="يُخصم منه توزيع الشهر تلقائياً">
                   <span>🔄 مرحّل: <b dir="ltr">{fmt(carryIntoSelectedMonth)}</b></span>
                   <span className="text-slate-400">←</span>
@@ -377,8 +454,67 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
               )}
             </div>
 
-            {/* الحقول الأساسية الدائمة: الموزع للشريك + الموزع/المعاد استثماره لي */}
+            {/* 1) إجمالي أرباح الشهر (100%) — يقسم تلقائياً 40/60 */}
+            {(() => {
+              const curRet = monthRets.find(x => x.key === month);
+              const calGain = curRet && curRet.gain > 0 ? Math.round(curRet.gain) : 0;
+              return (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-black text-slate-500 dark:text-slate-400">
+                      إجمالي أرباح الشهر (100%)
+                    </label>
+                    {calGain > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAutoSync(true);
+                          setManualMineOverride(false);
+                          setF(s => ({
+                            ...s,
+                            totalMonth: String(calGain),
+                            distributedPartner: String(Math.round(calGain * (partnerSharePct / 100))),
+                            distributedMine: String(Math.round(calGain * (mySharePct / 100))),
+                          }));
+                        }}
+                        className="rounded-lg bg-indigo-500/10 hover:bg-indigo-500/20 text-indigo-600 dark:text-indigo-400 px-2 py-0.5 text-[10px] font-black transition"
+                        title="استيراد ربح الشهر من التقويم وتقسيمه تلقائياً"
+                      >
+                        ⚡ ربح التقويم (+{fmt(calGain)})
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    inputMode="decimal"
+                    dir="ltr"
+                    value={f.totalMonth}
+                    onChange={e => handleFieldChange('totalMonth', e.target.value)}
+                    readOnly={!autoSync}
+                    placeholder={autoSync ? 'اكتب الإجمالي ليُقسم تلقائياً 40 / 60...' : 'المجموع التلقائي للمدخلات اليدوية'}
+                    className={cx(
+                      inputCls,
+                      '!py-2 text-left tabular-nums font-black text-sm',
+                      !autoSync && 'bg-slate-100/80 dark:bg-slate-800/50 text-slate-500 cursor-default'
+                    )}
+                    style={{ borderTop: '3px solid #6366f1' }}
+                  />
+                </div>
+              );
+            })()}
+
+            {/* 2) الحقول التبادلية: أرباح الشريك (40%) + ربحي (60%) */}
             <div className="grid grid-cols-2 gap-2.5">
+              <Field label={`أرباح ${partnerName} (${partnerSharePct}%)`}>
+                <input
+                  inputMode="decimal"
+                  dir="ltr"
+                  value={f.distributedPartner}
+                  onChange={e => handleFieldChange('distributedPartner', e.target.value)}
+                  placeholder="0"
+                  className={cx(inputCls, '!py-2 text-left tabular-nums font-black')}
+                  style={{ borderTop: '3px solid #fbbf24' }}
+                />
+              </Field>
               <Field label={`ربحي (${mySharePct}%)`}>
                 <input
                   inputMode="decimal"
@@ -390,67 +526,44 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
                   style={{ borderTop: '3px solid #34d399' }}
                 />
               </Field>
-              {partner && (
-                <Field label={`موزع لـ ${partnerName} (${partnerSharePct}%)`}>
+            </div>
+
+            {/* القسم القابل للطي: الأرباح المجنبة (عند الحاجة فقط) */}
+            <button
+              type="button"
+              onClick={() => setShowRetained(v => !v)}
+              className={cx(
+                'w-full flex items-center justify-between rounded-xl border px-3 py-2 text-[11px] font-black transition',
+                showRetained || n(f.retainedPartner) > 0 || n(f.retainedMine) > 0
+                  ? 'border-violet-500/40 bg-violet-500/10 text-violet-600 dark:text-violet-300'
+                  : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+              )}
+            >
+              <span className="flex items-center gap-1.5">
+                <PiggyBank className="w-3.5 h-3.5 text-violet-500" />
+                <span>الأرباح المجنبة (اختياري)</span>
+                {(n(f.retainedPartner) > 0 || n(f.retainedMine) > 0) && (
+                  <b dir="ltr" className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px]">
+                    {fmt(n(f.retainedPartner) + n(f.retainedMine))}
+                  </b>
+                )}
+              </span>
+              {showRetained ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+
+            {showRetained && (
+              <div className="grid grid-cols-2 gap-2.5 rounded-2xl border border-violet-500/25 bg-violet-500/[0.04] p-2.5 animate-in fade-in duration-150">
+                <Field label={`مجنب جديد لـ ${partnerName}`}>
                   <input
                     inputMode="decimal"
                     dir="ltr"
-                    value={f.distributedPartner}
-                    onChange={e => handleFieldChange('distributedPartner', e.target.value)}
-                    placeholder="0"
-                    className={cx(inputCls, '!py-2 text-left tabular-nums font-black')}
-                    style={{ borderTop: '3px solid #fbbf24' }}
+                    value={f.retainedPartner}
+                    onChange={e => handleFieldChange('retainedPartner', e.target.value)}
+                    placeholder={carryIntoSelectedMonth > 0 ? `مرحل: ${fmt(previewRemainingCarry)}` : '0'}
+                    className={cx(inputCls, '!py-1.5 text-left tabular-nums text-xs')}
+                    style={{ borderTop: '3px solid #a78bfa' }}
                   />
                 </Field>
-              )}
-            </div>
-
-            {/* أزرار قابلة للطي: 1) تخصيص مجنب جديد  2) حاسبة سريعة */}
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowRetained(v => !v)}
-                className={cx(
-                  'flex-1 flex items-center justify-between rounded-xl border px-3 py-2 text-[11px] font-black transition',
-                  showRetained || n(f.retainedPartner) > 0 || n(f.retainedMine) > 0
-                    ? 'border-violet-500/40 bg-violet-500/10 text-violet-600 dark:text-violet-300'
-                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                )}
-              >
-                <span className="flex items-center gap-1.5">
-                  <PiggyBank className="w-3.5 h-3.5 text-violet-500" />
-                  <span>الأرباح المجنبة</span>
-                  {(n(f.retainedPartner) > 0 || n(f.retainedMine) > 0) && (
-                    <b dir="ltr" className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px]">
-                      {fmt(n(f.retainedPartner) + n(f.retainedMine))}
-                    </b>
-                  )}
-                </span>
-                {showRetained ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              </button>
-
-              {partner && (
-                <button
-                  type="button"
-                  onClick={() => setShowCalc(v => !v)}
-                  className={cx(
-                    'flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-black transition shrink-0',
-                    showCalc
-                      ? 'border-indigo-500/40 bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
-                      : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                  )}
-                  title="حاسبة تقسيم إجمالي الربح"
-                >
-                  <Calculator className="w-3.5 h-3.5 text-indigo-500" />
-                  <span>حاسبة</span>
-                  {showCalc ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
-              )}
-            </div>
-
-            {/* القسم القابل للطي 1: الأرباح المجنبة (يفتح عند الحاجة فقط) */}
-            {showRetained && (
-              <div className="grid grid-cols-2 gap-2.5 rounded-2xl border border-violet-500/25 bg-violet-500/[0.04] p-2.5 animate-in fade-in duration-150">
                 <Field label={`مجنب لي (${mySharePct}%)`}>
                   <input
                     inputMode="decimal"
@@ -462,139 +575,10 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
                     style={{ borderTop: '3px solid #38bdf8' }}
                   />
                 </Field>
-                {partner && (
-                  <Field label={`مجنب جديد لـ ${partnerName}`}>
-                    <input
-                      inputMode="decimal"
-                      dir="ltr"
-                      value={f.retainedPartner}
-                      onChange={e => handleFieldChange('retainedPartner', e.target.value)}
-                      placeholder={carryIntoSelectedMonth > 0 ? `مرحل: ${fmt(previewRemainingCarry)}` : '0'}
-                      className={cx(inputCls, '!py-1.5 text-left tabular-nums text-xs')}
-                      style={{ borderTop: '3px solid #a78bfa' }}
-                    />
-                  </Field>
-                )}
               </div>
             )}
 
-            {/* القسم القابل للطي 2: حاسبة التوزيع الفورية من إجمالي مبلغ */}
-            {partner && showCalc && (() => {
-              const curRet = monthRets.find(x => x.key === month);
-              const autoGain = curRet && curRet.gain > 0 ? Math.round(curRet.gain) : 0;
-              return (
-                <div className="rounded-2xl border border-indigo-500/25 bg-indigo-500/[0.04] p-2.5 space-y-2 animate-in fade-in duration-150">
-                  {autoGain > 0 && (
-                    <div className="flex items-center justify-between gap-1.5 text-[10px]">
-                      <span className="font-bold text-slate-500">
-                        ربح {monthLabel(month)}: <b dir="ltr" className="text-emerald-500">+{fmt(autoGain)}</b>
-                      </span>
-                      <div className="flex gap-1">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setManualMineOverride(false);
-                            setF(s => ({
-                              ...s,
-                              distributedMine: String(Math.round(autoGain * (mySharePct / 100))),
-                              distributedPartner: String(Math.round(autoGain * (partnerSharePct / 100))),
-                            }));
-                          }}
-                          className="rounded-md bg-emerald-600 text-white px-2 py-0.5 font-black"
-                        >
-                          ⚡ كموزع
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setManualMineOverride(false);
-                            setShowRetained(true);
-                            setF(s => ({
-                              ...s,
-                              retainedMine: String(Math.round(autoGain * (mySharePct / 100))),
-                              retainedPartner: String(Math.round(autoGain * (partnerSharePct / 100))),
-                            }));
-                          }}
-                          className="rounded-md bg-violet-600 text-white px-2 py-0.5 font-black"
-                        >
-                          ⚡ كمجنب
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                  <div className="flex gap-1.5">
-                    <input
-                      type="number"
-                      placeholder="اكتب إجمالي ربح (100%)..."
-                      id="quick_split_val"
-                      className={cx(inputCls, '!py-1.5 text-xs text-left tabular-nums')}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const el = document.getElementById('quick_split_val') as HTMLInputElement | null;
-                        const val = parseFloat(el?.value || '') || 0;
-                        if (val > 0) {
-                          setManualMineOverride(false);
-                          setShowRetained(true);
-                          setF(s => ({
-                            ...s,
-                            retainedMine: String(Math.round(val * (mySharePct / 100))),
-                            retainedPartner: String(Math.round(val * (partnerSharePct / 100))),
-                          }));
-                        }
-                      }}
-                      className="shrink-0 rounded-lg bg-violet-600 hover:bg-violet-500 text-white px-2.5 py-1 text-[10px] font-black"
-                    >
-                      كمجنب
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const el = document.getElementById('quick_split_val') as HTMLInputElement | null;
-                        const val = parseFloat(el?.value || '') || 0;
-                        if (val > 0) {
-                          setManualMineOverride(false);
-                          setF(s => ({
-                            ...s,
-                            distributedMine: String(Math.round(val * (mySharePct / 100))),
-                            distributedPartner: String(Math.round(val * (partnerSharePct / 100))),
-                          }));
-                        }
-                      }}
-                      className="shrink-0 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1 text-[10px] font-black"
-                    >
-                      كموزع
-                    </button>
-                  </div>
-                </div>
-              );
-            })()}
-
-            {manualMineOverride && (
-              <div className="flex items-center justify-between rounded-xl bg-amber-500/10 px-2.5 py-1.5 text-[10px] font-bold text-amber-600 dark:text-amber-400">
-                <span>✋ تعديل يدوي</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setManualMineOverride(false);
-                    setF(s => {
-                      const totalP = n(s.distributedPartner) + n(s.retainedPartner);
-                      return {
-                        ...s,
-                        retainedMine: '',
-                        distributedMine: totalP > 0 ? String(Math.round(totalP * partnerToMineRatio)) : '',
-                      };
-                    });
-                  }}
-                  className="underline font-black"
-                >
-                  إعادة 60%
-                </button>
-              </div>
-            )}
-
-            {/* ملاحظة + زر الحفظ في سطر متناسق */}
+            {/* ملاحظة + زر الحفظ/التحديث في سطر متناسق */}
             <div className="flex items-center gap-2 pt-1">
               <input
                 value={f.note}
@@ -604,10 +588,17 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
               />
               <button
                 onClick={save}
-                className="shrink-0 flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-orange-500 to-amber-500 px-5 py-2.5 text-xs font-black text-white shadow-lg shadow-orange-500/25 hover:brightness-110 transition"
+                className={cx(
+                  'shrink-0 flex items-center justify-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-black text-white shadow-lg transition',
+                  savedFlash
+                    ? 'bg-emerald-600 shadow-emerald-500/25'
+                    : isEditingExisting
+                      ? 'bg-gradient-to-l from-amber-500 to-orange-500 shadow-amber-500/25 hover:brightness-110'
+                      : 'bg-gradient-to-l from-orange-500 to-amber-500 shadow-orange-500/25 hover:brightness-110'
+                )}
               >
                 <Check className="w-4 h-4" />
-                <span>حفظ {monthLabel(month)}</span>
+                <span>{savedFlash ? 'تم الحفظ ✓' : isEditingExisting ? `تحديث ${monthLabel(month)}` : `حفظ ${monthLabel(month)}`}</span>
               </button>
             </div>
           </div>
@@ -790,11 +781,15 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
               <tbody>
                 {[...computedRows].reverse().map(row => {
                   const r = monthRets.find(x => x.key === row.id);
+                  const isActiveRow = row.id === month;
                   return (
                     <tr
                       key={row.id}
-                      onClick={() => load(row.id)}
-                      className="cursor-pointer border-b border-slate-50 dark:border-slate-800/60 last:border-0 hover:bg-slate-50 dark:hover:bg-slate-800/40 transition"
+                      onClick={() => load(row.id, true)}
+                      className={cx(
+                        'cursor-pointer border-b border-slate-50 dark:border-slate-800/60 last:border-0 transition',
+                        isActiveRow ? 'bg-amber-500/[0.08] dark:bg-amber-500/[0.1]' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                      )}
                     >
                       {/* الشهر */}
                       <td className="px-2 py-3 font-black text-slate-800 dark:text-slate-100">
@@ -858,17 +853,33 @@ export function ProfitsView({ monthRets, nav, netDeposits }: { monthRets: Period
                         {r ? `${fmt(r.gain)} (${fmtPct(r.pct, 1)})` : '—'}
                       </td>
 
-                      {/* حذف */}
+                      {/* تعديل وحذف */}
                       <td className="px-2 py-3">
-                        <button
-                          onClick={e => {
-                            e.stopPropagation();
-                            deleteMonth(row.id);
-                          }}
-                          className="text-slate-300 hover:text-rose-500"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              load(row.id, true);
+                            }}
+                            title="تعديل بيانات هذا الشهر"
+                            className="inline-flex items-center gap-1 rounded-lg bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 px-2 py-1 text-[10px] font-black transition"
+                          >
+                            <Pencil className="w-3 h-3" />
+                            <span>تعديل</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              deleteMonth(row.id);
+                            }}
+                            title="حذف الشهر"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
