@@ -1,11 +1,11 @@
 import { useState, lazy, Suspense, useCallback } from 'react';
 import Layout from './components/Layout';
-import Dashboard from './components/Dashboard';
+const Dashboard = lazy(() => import('./components/Dashboard'));
 import StickyNotesPanel from './components/StickyNotesPanel';
 import { Pin } from 'lucide-react';
-import Watchlist from './components/Watchlist';
-import TradesJournal from './components/TradesJournal';
-import Vault from './components/vault/Vault';
+const Watchlist = lazy(() => import('./components/Watchlist'));
+const TradesJournal = lazy(() => import('./components/TradesJournal'));
+const Vault = lazy(() => import('./components/vault/Vault'));
 import CommandPalette from './components/CommandPalette';
 import ReloadPrompt from './components/ReloadPrompt';
 import InstallAppBanner from './components/InstallAppBanner';
