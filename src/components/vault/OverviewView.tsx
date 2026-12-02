@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Area, AreaChart, Bar, BarChart, Cell, CartesianGrid, LabelList, Line, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine, ComposedChart } from 'recharts';
+import { Area, AreaChart, Bar, Cell, CartesianGrid, LabelList, Line, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine, ComposedChart } from 'recharts';
 import { Activity, Flame, ShieldAlert, TrendingDown, TrendingUp, Trophy, Calendar, Crown, Banknote, Users, Layers, ChevronUp, RefreshCw, Landmark, Sparkles, Target, Wallet, RotateCcw } from 'lucide-react';
 import { Card, ChartTip, CountUp, Empty, Segmented, cx, tone, GoldBarIcon } from './ui';
 import { useVault } from './VaultContext';
@@ -543,10 +543,21 @@ export function MainChart({ pts, accent = '#f97316', dir = 'rtl' }: { pts: Point
   const last = dir === 'rtl' ? data[0] : data[data.length - 1];
   const lastBench = dir === 'rtl' ? benchData[0] : benchData[benchData.length - 1];
 
-  // بيانات الأداء الشهري (أعمدة ربح/تصحيح كل شهر بالجنيه والنسبة المئوية)
-  const monthBars = useMemo<PeriodRet[]>(() => {
+  // بيانات الأداء الشهري (أعمدة ربح/تصحيح كل شهر + التراكمي بالجنيه والنسبة المئوية)
+  const monthBars = useMemo<(PeriodRet & { cumGain: number; cumPct: number })[]>(() => {
     const allM = monthlyReturns(pts);
-    return dir === 'rtl' ? [...allM].reverse() : allM;
+    let runGain = 0;
+    let compound = 1;
+    const withCum = allM.map(m => {
+      runGain += m.gain;
+      compound *= 1 + (m.pct / 100);
+      return {
+        ...m,
+        cumGain: runGain,
+        cumPct: (compound - 1) * 100,
+      };
+    });
+    return dir === 'rtl' ? [...withCum].reverse() : withCum;
   }, [pts, dir]);
 
   // أعلى قمة وأدنى قاع عوائد داخل الفترة المختارة (لرسم خطوط القمة والقاع وشريط بيانات النمو)
@@ -1194,71 +1205,101 @@ export function MainChart({ pts, accent = '#f97316', dir = 'rtl' }: { pts: Point
               );
             })()}
 
-            {mode === 'monthly' && (
-              <div className="w-full flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/60 dark:border-white/[0.06]">
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                  <div className="flex items-center gap-1.5">
-                    <span>الشهور الرابحة:</span>
-                    <b className="font-black text-emerald-500 tabular-nums">
-                      {monthBars.filter(m => m.gain >= 0).length} من {monthBars.length}
-                    </b>
-                    {monthBars.length > 0 && (
-                      <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-black text-emerald-500 tabular-nums">
-                        {Math.round((monthBars.filter(m => m.gain >= 0).length / monthBars.length) * 100)}%
-                      </span>
+            {mode === 'monthly' && (() => {
+              const winCount = monthBars.filter(m => m.gain >= 0).length;
+              const lastChrono = dir === 'rtl' ? monthBars[0] : monthBars[monthBars.length - 1];
+              const avgGain = monthBars.length > 0 ? monthBars.reduce((a, m) => a + m.gain, 0) / monthBars.length : 0;
+              const avgPct = monthBars.length > 0 ? monthBars.reduce((a, m) => a + m.pct, 0) / monthBars.length : 0;
+              const bestM = monthBars.length > 0 ? [...monthBars].sort((a, b) => b.gain - a.gain)[0] : null;
+              const worstM = monthBars.length > 0 ? [...monthBars].sort((a, b) => a.gain - b.gain)[0] : null;
+              return (
+                <div className="w-full flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/60 dark:border-white/[0.06]">
+                  <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                    {lastChrono && (
+                      <div className="flex items-center gap-1">
+                        <span>التراكمي:</span>
+                        <b dir="ltr" className={cx('tabular-nums font-black', (unit === 'egp' ? lastChrono.cumGain : lastChrono.cumPct) >= 0 ? 'text-indigo-500' : 'text-rose-500')}>
+                          {unit === 'egp' ? fmtSigned(lastChrono.cumGain, 0) : fmtPct(lastChrono.cumPct, 1)}
+                        </b>
+                      </div>
                     )}
-                  </div>
-                  {monthBars.length > 0 && (() => {
-                    const bestM = [...monthBars].sort((a, b) => b.gain - a.gain)[0];
-                    const worstM = [...monthBars].sort((a, b) => a.gain - b.gain)[0];
-                    return (
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <div className="flex items-center gap-1.5">
+                      <span>الشهور الرابحة:</span>
+                      <b className="font-black text-emerald-500 tabular-nums">
+                        {winCount} من {monthBars.length}
+                      </b>
+                      {monthBars.length > 0 && (
+                        <span className="rounded-md bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-black text-emerald-500 tabular-nums">
+                          {Math.round((winCount / monthBars.length) * 100)}%
+                        </span>
+                      )}
+                    </div>
+                    {monthBars.length > 0 && (
                       <>
                         <span className="text-slate-300 dark:text-slate-700">|</span>
                         <div className="flex items-center gap-1">
-                          <span>أفضل شهر:</span>
+                          <span>المتوسط:</span>
+                          <b dir="ltr" className="tabular-nums font-black text-amber-500">
+                            {unit === 'egp' ? fmtSigned(avgGain, 0) : fmtPct(avgPct, 1)}
+                          </b>
+                        </div>
+                      </>
+                    )}
+                    {bestM && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-700">|</span>
+                        <div className="flex items-center gap-1">
+                          <span>الأفضل:</span>
                           <b dir="ltr" className="tabular-nums font-black text-emerald-500">
                             {fmtSigned(bestM.gain, 0)} ({fmtPct(bestM.pct, 1)})
                           </b>
                         </div>
-                        {worstM && worstM.gain < 0 && (
-                          <>
-                            <span className="text-slate-300 dark:text-slate-700">|</span>
-                            <div className="flex items-center gap-1">
-                              <span>أضعف شهر:</span>
-                              <b dir="ltr" className="tabular-nums font-black text-rose-500">
-                                {fmtSigned(worstM.gain, 0)} ({fmtPct(worstM.pct, 1)})
-                              </b>
-                            </div>
-                          </>
-                        )}
                       </>
-                    );
-                  })()}
-                </div>
-                <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-[10px] font-black">
-                  <button
-                    type="button"
-                    onClick={() => setUnit('egp')}
-                    className={cx(
-                      'rounded-lg px-2.5 py-1 transition',
-                      unit === 'egp' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-400'
                     )}
-                  >
-                    بالجنيه (ج.م)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setUnit('pct')}
-                    className={cx(
-                      'rounded-lg px-2.5 py-1 transition',
-                      unit === 'pct' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-400'
+                    {worstM && worstM.gain < 0 && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-700">|</span>
+                        <div className="flex items-center gap-1">
+                          <span>الأضعف:</span>
+                          <b dir="ltr" className="tabular-nums font-black text-rose-500">
+                            {fmtSigned(worstM.gain, 0)} ({fmtPct(worstM.pct, 1)})
+                          </b>
+                        </div>
+                      </>
                     )}
-                  >
-                    بالنسبة (%)
-                  </button>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="hidden sm:flex items-center gap-2.5 text-[10px] font-black text-slate-400">
+                      <span className="flex items-center gap-1"><i className="w-2 h-2 rounded-full bg-emerald-500" />شهري (يمين)</span>
+                      <span className="flex items-center gap-1"><i className="w-3 h-0.5 rounded bg-indigo-500" />تراكمي (يسار)</span>
+                    </div>
+                    <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 text-[10px] font-black">
+                      <button
+                        type="button"
+                        onClick={() => setUnit('egp')}
+                        className={cx(
+                          'rounded-lg px-2.5 py-1 transition',
+                          unit === 'egp' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-400'
+                        )}
+                      >
+                        بالجنيه (ج.م)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUnit('pct')}
+                        className={cx(
+                          'rounded-lg px-2.5 py-1 transition',
+                          unit === 'pct' ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-400'
+                        )}
+                      >
+                        بالنسبة (%)
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {mode === 'dd' && last && (() => {
               const maxDdVal = Math.min(...data.map(d => d.pDd));
@@ -1466,7 +1507,7 @@ export function MainChart({ pts, accent = '#f97316', dir = 'rtl' }: { pts: Point
                   />
                 </ComposedChart>
               ) : mode === 'monthly' ? (
-                <BarChart data={monthBars} margin={{ top: 22, right: 8, left: 0, bottom: 16 }}>
+                <ComposedChart data={monthBars} margin={{ top: 22, right: 8, left: 4, bottom: 16 }}>
                   <CartesianGrid stroke="currentColor" strokeOpacity={0.07} vertical={false} />
                   <XAxis
                     dataKey="key"
@@ -1476,6 +1517,7 @@ export function MainChart({ pts, accent = '#f97316', dir = 'rtl' }: { pts: Point
                     tickLine={false}
                   />
                   <YAxis
+                    yAxisId="m"
                     orientation="right"
                     tickFormatter={unit === 'egp' ? fmtCompact : (v: number) => `${v.toFixed(0)}%`}
                     tick={{ fontSize: 10, fill: '#94a3b8' }}
@@ -1483,11 +1525,21 @@ export function MainChart({ pts, accent = '#f97316', dir = 'rtl' }: { pts: Point
                     tickLine={false}
                     width={46}
                   />
-                  <ReferenceLine y={0} stroke="#94a3b8" strokeOpacity={0.45} />
+                  <YAxis
+                    yAxisId="c"
+                    orientation="left"
+                    tickFormatter={unit === 'egp' ? fmtCompact : (v: number) => `${v.toFixed(0)}%`}
+                    tick={{ fontSize: 10, fill: '#6366f1' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={44}
+                  />
+                  <ReferenceLine yAxisId="m" y={0} stroke="#94a3b8" strokeOpacity={0.45} />
                   {monthBars.length > 1 && (() => {
                     const avgVal = monthBars.reduce((a, m) => a + (unit === 'egp' ? m.gain : m.pct), 0) / monthBars.length;
                     return (
                       <ReferenceLine
+                        yAxisId="m"
                         y={avgVal}
                         stroke="#f59e0b"
                         strokeWidth={1.5}
@@ -1504,12 +1556,13 @@ export function MainChart({ pts, accent = '#f97316', dir = 'rtl' }: { pts: Point
                         rows={p => [
                           { name: 'عائد الشهر (ج.م)', value: `${fmtSigned(+p.gain)} ج.م`, color: +p.gain >= 0 ? '#34d399' : '#fb7185' },
                           { name: 'نسبة نمو الشهر (%)', value: fmtPct(+p.pct), color: +p.pct >= 0 ? '#10b981' : '#f43f5e' },
-                          { name: 'القيمة بنهاية الشهر', value: `${fmt(+p.endNav)} ج.م`, color: '#818cf8' },
+                          { name: 'التراكمي حتى الشهر', value: `${fmtSigned(+p.cumGain)} ج.م (${fmtPct(+p.cumPct, 1)})`, color: '#6366f1' },
+                          { name: 'القيمة بنهاية الشهر', value: `${fmt(+p.endNav)} ج.م`, color: '#94a3b8' },
                         ]}
                       />
                     }
                   />
-                  <Bar dataKey={unit === 'egp' ? 'gain' : 'pct'} radius={[6, 6, 0, 0]} maxBarSize={34}>
+                  <Bar yAxisId="m" dataKey={unit === 'egp' ? 'gain' : 'pct'} radius={[6, 6, 0, 0]} maxBarSize={32}>
                     {monthBars.map(m => (
                       <Cell key={m.key} fill={m.gain >= 0 ? '#10b981' : '#f43f5e'} />
                     ))}
@@ -1524,7 +1577,16 @@ export function MainChart({ pts, accent = '#f97316', dir = 'rtl' }: { pts: Point
                       style={{ fontSize: 9, fontWeight: 800, fill: '#94a3b8' }}
                     />
                   </Bar>
-                </BarChart>
+                  <Line
+                    yAxisId="c"
+                    type="monotone"
+                    dataKey={unit === 'egp' ? 'cumGain' : 'cumPct'}
+                    stroke="#6366f1"
+                    strokeWidth={2.5}
+                    dot={{ r: 3, fill: '#6366f1', strokeWidth: 0 }}
+                    activeDot={{ r: 5.5, fill: '#6366f1', stroke: '#ffffff', strokeWidth: 2 }}
+                  />
+                </ComposedChart>
               ) : (
                 <AreaChart data={data} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
                   <defs>
