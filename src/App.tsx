@@ -6,6 +6,7 @@ import { Pin } from 'lucide-react';
 const Watchlist = lazy(() => import('./components/Watchlist'));
 const TradesJournal = lazy(() => import('./components/TradesJournal'));
 const Vault = lazy(() => import('./components/vault/Vault'));
+const GazetteView = lazy(() => import('./components/GazetteView'));
 import CommandPalette from './components/CommandPalette';
 import ReloadPrompt from './components/ReloadPrompt';
 import InstallAppBanner from './components/InstallAppBanner';
@@ -75,6 +76,7 @@ export default function App() {
         }>
           {activeTab === 'التحليلات' && <Analytics />}
           {(activeTab === 'الخزينة' || activeTab === 'المركز المالي') && <Vault />}
+          {activeTab === 'الجريدة والبريف' && <GazetteView />}
           {activeTab === 'الإعدادات' && <Settings />}
         </Suspense>
         

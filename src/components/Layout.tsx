@@ -17,6 +17,7 @@ import {
   PinOff,
   PanelRightClose,
   PanelRightOpen,
+  Newspaper,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useTrades } from '../context/TradeContext';
@@ -71,6 +72,7 @@ export default function Layout({ children, activeTab, setActiveTab }: LayoutProp
     { id: 'dashboard', name: 'لوحة القيادة', shortLabel: 'الرئيسية', icon: LayoutDashboard, color: 'text-blue-600 dark:text-blue-400', activeBg: 'bg-blue-600 text-white shadow-blue-500/20' },
     { id: 'journal', name: 'سجل الصفقات', shortLabel: 'الصفقات', icon: BookOpen, color: 'text-emerald-600 dark:text-emerald-500', activeBg: 'bg-emerald-600 text-white shadow-emerald-500/20' },
     { id: 'vault', name: 'الخزينة', shortLabel: 'الخزنة', icon: Wallet, color: 'text-amber-600 dark:text-amber-400', activeBg: 'bg-amber-600 text-white shadow-amber-500/20', isCenter: true },
+    { id: 'gazette', name: 'الجريدة والبريف', shortLabel: 'الجريدة', icon: Newspaper, color: 'text-indigo-600 dark:text-indigo-400', activeBg: 'bg-indigo-600 text-white shadow-indigo-500/20' },
     { id: 'plans', name: 'استراتيجيات التداول', shortLabel: 'الخطط', icon: Target, color: 'text-orange-600 dark:text-orange-400', activeBg: 'bg-orange-600 text-white shadow-orange-500/20' },
     { id: 'analytics', name: 'التحليلات', shortLabel: 'التحليلات', icon: BarChart2, color: 'text-purple-600 dark:text-purple-400', activeBg: 'bg-purple-600 text-white shadow-purple-500/20' },
     { id: 'settings', name: 'الإعدادات', shortLabel: 'الإعدادات', icon: Settings, color: 'text-slate-600 dark:text-slate-400', activeBg: 'bg-slate-800 dark:bg-slate-700 text-white', desktopOnly: true },
@@ -215,8 +217,8 @@ export default function Layout({ children, activeTab, setActiveTab }: LayoutProp
       {/* Main Content Viewport */}
       <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
         
-        {/* Mobile Top Header */}
-        <header className="md:hidden h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 px-4 flex items-center justify-between sticky top-0 z-30 shrink-0">
+        {/* Mobile Top Header (Safe Area for iPhone 16 Pro Dynamic Island) */}
+        <header className="md:hidden min-h-14 pt-[env(safe-area-inset-top)] bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800 px-4 flex items-center justify-between sticky top-0 z-30 shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 bg-slate-900 dark:bg-blue-600 text-white rounded-xl flex items-center justify-center">
               <TrendingUp className="w-4 h-4 text-blue-400 dark:text-white" />
@@ -285,9 +287,9 @@ export default function Layout({ children, activeTab, setActiveTab }: LayoutProp
 
       </div>
 
-      {/* Mobile Bottom Navigation Bar with Perfectly Centered Vault Button */}
+      {/* Mobile Bottom Navigation Bar */}
       <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200/80 dark:border-slate-800 pb-safe shadow-[0_-4px_30px_rgba(0,0,0,0.08)]">
-        <div className="grid grid-cols-5 items-end h-16 px-1 relative max-w-lg mx-auto">
+        <div className="flex items-end justify-around h-16 px-1 relative max-w-lg mx-auto">
           {navigation.filter((item: any) => !item.desktopOnly).map((item: any) => {
             const isActive = activeTab === item.name;
             const isCenter = item.isCenter;
