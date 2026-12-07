@@ -19,6 +19,10 @@ import {
   Briefcase,
   Eye,
   ChevronsUpDown,
+  Landmark,
+  Ship,
+  ShieldCheck,
+  Target,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { useTrades } from '../context/TradeContext';
@@ -122,14 +126,9 @@ export default function GazetteView() {
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [gazetteSection, setGazetteSection] = useState<'radar' | 'domino' | 'macro' | 'signals'>('radar');
+  const [morningSection, setMorningSection] = useState<'plan' | 'news' | 'commodities'>('plan');
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [openCharts, setOpenCharts] = useState<Record<string, boolean>>({});
-  const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
-    macro: true,
-    domino: true,
-    radar: true,
-    gold: true,
-  });
 
   const holdingSymbols = useMemo(() => {
     const s = new Set<string>();
@@ -197,9 +196,6 @@ export default function GazetteView() {
 
   const toggleChart = (symbol: string) =>
     setOpenCharts((prev) => ({ ...prev, [symbol]: !prev[symbol] }));
-
-  const toggleSection = (key: string) =>
-    setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
   // Categorized & filtered morning brief cards
   const { holdingCards, watchlistCards, allMorningExpanded } = useMemo(() => {
@@ -607,6 +603,15 @@ export default function GazetteView() {
             </div>
           )}
 
+          {/* 1.5 EXECUTIVE PLAN & SESSION RULES (Above Sub-Tabs, Backward-Compatible) */}
+          {activeBriefing.executive_plan && (
+            <ExecutivePlanCard
+              plan={activeBriefing.executive_plan}
+              compact={subTab === 'evening_gazette'}
+              t={t}
+            />
+          )}
+
           {/* TAB 1 SPECIFIC: EVENING GAZETTE (Clean Segmented Sub-Tabs) */}
           {subTab === 'evening_gazette' && (() => {
             const radarCount = activeBriefing.rumor_radar?.length || 0;
@@ -718,80 +723,34 @@ export default function GazetteView() {
                   </div>
                 )}
 
-                {/* Sub-Tab 3: Commodities, Macro & Gold */}
+                {/* Sub-Tab 3: Commodities, Macro, Logistics & Gold */}
                 {gazetteSection === 'macro' && (
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
-                    {activeBriefing.commodities_and_macro && (
-                      <div className="lg:col-span-2 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
-                        <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                          <Globe className="w-4 h-4 text-sky-500" />
-                          <span>{t('Reading Between the Lines (Commodities & Macro)', 'قراءة ما بين السطور (السلع والماكرو)')}</span>
-                        </h3>
-                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                          {[
-                            { label: t('Aluminum (LME)', 'الألومنيوم (LME)'), q: activeBriefing.commodities_and_macro.lme_aluminum },
-                            { label: t('Urea', 'اليوريا'), q: activeBriefing.commodities_and_macro.urea },
-                            { label: t('Brent Crude', 'خام برنت'), q: activeBriefing.commodities_and_macro.brent },
-                            { label: t('Gold (XAUUSD)', 'الذهب (XAUUSD)'), q: activeBriefing.commodities_and_macro.gold_xauusd },
-                            { label: t('Gold 24K (EGP)', 'ذهب عيار 24 (ج.م)'), q: activeBriefing.commodities_and_macro.gold_egp_24k },
-                            activeBriefing.commodities_and_macro.usd_egp
-                              ? {
-                                  label: t('USD / EGP', 'الدولار / الجنيه'),
-                                  q: {
-                                    price: activeBriefing.commodities_and_macro.usd_egp.rate,
-                                    change_pct: activeBriefing.commodities_and_macro.usd_egp.change_pct,
-                                    impact: activeBriefing.commodities_and_macro.usd_egp.note,
-                                  },
-                                }
-                              : null,
-                          ]
-                            .filter((x): x is { label: string; q: NonNullable<typeof x>['q'] } => Boolean(x && x.q))
-                            .map((item) => (
-                              <div
-                                key={item.label}
-                                className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-3 space-y-1"
-                              >
-                                <span className="text-[10px] font-bold text-slate-500 block">{item.label}</span>
-                                <div className="flex items-baseline justify-between gap-1">
-                                  <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
-                                    {item.q!.price}
-                                  </span>
-                                  {item.q!.change_pct !== undefined && (
-                                    <span
-                                      dir="ltr"
-                                      className={`text-[10px] font-black font-mono-num ${
-                                        item.q!.change_pct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                                      }`}
-                                    >
-                                      {fmtSignedNum(item.q!.change_pct, '%')}
-                                    </span>
-                                  )}
-                                </div>
-                                {item.q!.impact && (
-                                  <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-snug">
-                                    {item.q!.impact}
-                                  </p>
-                                )}
-                              </div>
-                            ))}
-                        </div>
-                        {activeBriefing.commodities_and_macro.geopolitics && (
-                          <div className="rounded-2xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
-                            🌐 <b>{t('Geopolitics:', 'الجيوسياسة:')}</b> {activeBriefing.commodities_and_macro.geopolitics}
-                          </div>
-                        )}
-                      </div>
+                  <div className="space-y-4">
+                    {activeBriefing.macro_and_logistics && (
+                      <MacroLogisticsCards data={activeBriefing.macro_and_logistics} t={t} />
                     )}
 
-                    {activeBriefing.gold_outlook && (
-                      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
-                        <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                          <Coins className="w-4 h-4 text-amber-500" />
-                          <span>{t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}</span>
-                        </h3>
-                        <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
-                      </div>
-                    )}
+                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+                      {activeBriefing.commodities_and_macro && (
+                        <div className="lg:col-span-2 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
+                          <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                            <Globe className="w-4 h-4 text-sky-500" />
+                            <span>{t('Reading Between the Lines (Commodities & Macro)', 'قراءة ما بين السطور (السلع والماكرو)')}</span>
+                          </h3>
+                          <CommoditiesMacroGrid data={activeBriefing.commodities_and_macro} t={t} />
+                        </div>
+                      )}
+
+                      {activeBriefing.gold_outlook && (
+                        <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
+                          <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                            <Coins className="w-4 h-4 text-amber-500" />
+                            <span>{t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}</span>
+                          </h3>
+                          <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -885,128 +844,265 @@ export default function GazetteView() {
             );
           })()}
 
-          {/* TAB 2 SPECIFIC: MORNING BRIEF EXECUTIVE CARDS (Mobile-First 60s Triage) */}
-          {subTab === 'morning_brief' && activeBriefing.stock_cards && activeBriefing.stock_cards.length > 0 && (
-            <div className="space-y-4">
-              {/* Quick Filters & Expand/Collapse All */}
-              <div className="flex flex-wrap items-center justify-between gap-2 bg-white/90 dark:bg-slate-900/90 rounded-2xl p-2 border border-slate-200/80 dark:border-slate-800 shadow-xs">
-                <div className="flex items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden">
-                  {(
-                    [
-                      ['all', t('All', 'الكل')],
-                      ['holding', t('My Holdings', 'محفظتي')],
-                      ['conditional_buy', t('Conditional Buy', 'شراء مشروط')],
-                      ['trim', t('Trim', 'تخفيف')],
-                    ] as [QuickFilter, string][]
-                  ).map(([val, label]) => (
-                    <button
-                      key={val}
-                      type="button"
-                      onClick={() => setQuickFilter(val)}
-                      className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-black transition ${
-                        quickFilter === val
-                          ? 'bg-slate-900 dark:bg-amber-500 text-white'
-                          : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+          {/* TAB 2 SPECIFIC: MORNING BRIEF (3 Clean Mobile-First Sub-Tabs) */}
+          {subTab === 'morning_brief' && (() => {
+            const stockCount = activeBriefing.stock_cards?.length || 0;
+            const newsCount = (activeBriefing.rumor_radar?.length || 0) + (activeBriefing.domino_insights?.length || 0);
+            const morningTabs: {
+              id: 'plan' | 'news' | 'commodities';
+              label: string;
+              icon: React.ReactNode;
+              count?: number;
+            }[] = [
+              { id: 'plan', label: t('Portfolio & Stocks', 'خطة المحفظة والأسهم'), icon: <Briefcase className="w-3.5 h-3.5 text-amber-500 shrink-0" />, count: stockCount },
+              { id: 'news', label: t('News, Fed & Logistics', 'الأخبار والفيدرالي واللوجستيات'), icon: <FileCheck2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />, count: newsCount },
+              { id: 'commodities', label: t('Commodities, Gold & Flows', 'السلع والذهب والمال الذكي'), icon: <Coins className="w-3.5 h-3.5 text-sky-500 shrink-0" /> },
+            ];
+
+            return (
+              <div className="space-y-4">
+                {/* 3 Sub-Tabs Navigation */}
+                <div className="flex items-center gap-1.5 overflow-x-auto rounded-2xl bg-white/95 dark:bg-slate-900/95 p-1.5 border border-slate-200/80 dark:border-slate-800 shadow-sm [&::-webkit-scrollbar]:hidden">
+                  {morningTabs.map((tab) => {
+                    const isActive = morningSection === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setMorningSection(tab.id)}
+                        className={`flex-1 min-w-fit px-3 py-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 whitespace-nowrap transition-all ${
+                          isActive
+                            ? 'bg-amber-500 text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {tab.icon}
+                        <span>{tab.label}</span>
+                        {tab.count !== undefined && tab.count > 0 && (
+                          <span
+                            dir="ltr"
+                            className={`px-1.5 py-0.2 rounded-md text-[10px] font-mono-num ${
+                              isActive
+                                ? 'bg-white/25 text-white'
+                                : 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            {tab.count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
-                <button
-                  type="button"
-                  onClick={handleToggleAllMorning}
-                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[11px] font-black text-slate-600 dark:text-slate-300"
-                >
-                  <ChevronsUpDown className="w-3.5 h-3.5" />
-                  <span>{allMorningExpanded ? t('Collapse All', 'طي الكل') : t('Expand All', 'توسيع الكل')}</span>
-                </button>
+
+                {/* Morning Sub-Tab 1: Portfolio Holdings & Watchlist */}
+                {morningSection === 'plan' && (
+                  <div className="space-y-4">
+                    {stockCount > 0 ? (
+                      <>
+                        {/* Quick Filters & Expand/Collapse All */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 bg-white/90 dark:bg-slate-900/90 rounded-2xl p-2 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                          <div className="flex items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden">
+                            {(
+                              [
+                                ['all', t('All', 'الكل')],
+                                ['holding', t('My Holdings', 'محفظتي')],
+                                ['conditional_buy', t('Conditional Buy', 'شراء مشروط')],
+                                ['trim', t('Trim', 'تخفيف')],
+                              ] as [QuickFilter, string][]
+                            ).map(([val, label]) => (
+                              <button
+                                key={val}
+                                type="button"
+                                onClick={() => setQuickFilter(val)}
+                                className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-black transition ${
+                                  quickFilter === val
+                                    ? 'bg-slate-900 dark:bg-amber-500 text-white'
+                                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={handleToggleAllMorning}
+                            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[11px] font-black text-slate-600 dark:text-slate-300"
+                          >
+                            <ChevronsUpDown className="w-3.5 h-3.5" />
+                            <span>{allMorningExpanded ? t('Collapse All', 'طي الكل') : t('Expand All', 'توسيع الكل')}</span>
+                          </button>
+                        </div>
+
+                        {/* Open Holdings */}
+                        {holdingCards.length > 0 && (
+                          <div className="space-y-2.5">
+                            <h3 className="text-xs font-black text-amber-600 dark:text-amber-400 px-1 flex items-center gap-1.5">
+                              <Briefcase className="w-4 h-4" />
+                              <span>{t('Open Holdings (Top Priority)', 'مراكزي المفتوحة (أولوية قصوى)')}</span>
+                              <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-[10px] font-mono-num" dir="ltr">
+                                {holdingCards.length}
+                              </span>
+                            </h3>
+                            {holdingCards.map((c) => renderMorningCard(c, 'holding'))}
+                          </div>
+                        )}
+
+                        {/* Watchlist Opportunities */}
+                        {watchlistCards.length > 0 && (
+                          <div className="space-y-2.5">
+                            <h3 className="text-xs font-black text-blue-600 dark:text-blue-400 px-1 flex items-center gap-1.5">
+                              <Eye className="w-4 h-4" />
+                              <span>{t('Watchlist Opportunities', 'فرص قائمة المراقبة')}</span>
+                              <span className="px-1.5 py-0.5 rounded-md bg-blue-500/15 text-[10px] font-mono-num" dir="ltr">
+                                {watchlistCards.length}
+                              </span>
+                            </h3>
+                            {watchlistCards.map((c) => renderMorningCard(c, 'watchlist'))}
+                          </div>
+                        )}
+
+                        {holdingCards.length === 0 && watchlistCards.length === 0 && (
+                          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs font-bold text-slate-400">
+                            {t('No cards match this filter.', 'لا توجد بطاقات تطابق هذا الفلتر.')}
+                          </div>
+                        )}
+                      </>
+                    ) : (
+                      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs font-bold text-slate-400">
+                        {t('No stock cards in this brief.', 'لا توجد بطاقات أسهم في هذا البريف.')}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Morning Sub-Tab 2: News, Fed & Logistics */}
+                {morningSection === 'news' && (
+                  <div className="space-y-4">
+                    {activeBriefing.macro_and_logistics && (
+                      <MacroLogisticsCards data={activeBriefing.macro_and_logistics} t={t} />
+                    )}
+
+                    {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
+                      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
+                        <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                          <FileCheck2 className="w-4 h-4 text-emerald-500" />
+                          <span>{t('Pre-Auction Disclosures & Radar', 'إفصاحات الصباح والرادار')}</span>
+                        </h3>
+                        <RumorRadarList items={activeBriefing.rumor_radar} t={t} />
+                      </div>
+                    )}
+
+                    {activeBriefing.domino_insights && activeBriefing.domino_insights.length > 0 && (
+                      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
+                        <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                          <Sparkles className="w-4 h-4 text-purple-500" />
+                          <span>{t('Cause & Effect Chains (Domino Effect)', 'سلاسل السبب والنتيجة (Domino Effect)')}</span>
+                        </h3>
+                        <div className="space-y-2.5">
+                          {activeBriefing.domino_insights.map((d, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2 text-xs"
+                            >
+                              <div className="font-black text-slate-900 dark:text-white leading-relaxed">📰 {d.news}</div>
+                              <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-300 font-bold leading-relaxed">
+                                <ArrowLeft className={`w-3.5 h-3.5 text-indigo-500 shrink-0 mt-1 ${isEn ? 'rotate-180' : ''}`} />
+                                <span>{d.market_reaction}</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5 pt-1">
+                                {d.beneficiaries?.map((s) => (
+                                  <span key={`b_${s}`} className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                                    ▲ {t('Beneficiary:', 'مستفيد:')} {s}
+                                  </span>
+                                ))}
+                                {d.harmed?.map((s) => (
+                                  <span key={`h_${s}`} className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-black">
+                                    ▼ {t('Harmed:', 'متضرر:')} {s}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {!activeBriefing.macro_and_logistics &&
+                      (!activeBriefing.rumor_radar || activeBriefing.rumor_radar.length === 0) &&
+                      (!activeBriefing.domino_insights || activeBriefing.domino_insights.length === 0) && (
+                        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs font-bold text-slate-400">
+                          {t('No morning news, Fed, or logistics updates in this issue.', 'لا توجد أخبار أو بيانات لوجستية في هذا العدد.')}
+                        </div>
+                      )}
+                  </div>
+                )}
+
+                {/* Morning Sub-Tab 3: Commodities, Gold & Smart Money */}
+                {morningSection === 'commodities' && (
+                  <div className="space-y-4">
+                    {activeBriefing.commodities_and_macro && (
+                      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
+                        <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                          <Globe className="w-4 h-4 text-sky-500" />
+                          <span>{t('Commodities & Currencies', 'السلع والعملات والماكرو')}</span>
+                        </h3>
+                        <CommoditiesMacroGrid data={activeBriefing.commodities_and_macro} t={t} />
+                      </div>
+                    )}
+
+                    {activeBriefing.gold_outlook && (
+                      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
+                        <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                          <Coins className="w-4 h-4 text-amber-500" />
+                          <span>{t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}</span>
+                        </h3>
+                        <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
+                      </div>
+                    )}
+
+                    {activeBriefing.smart_money_flows && (
+                      <div className="rounded-3xl bg-slate-900 text-white border border-slate-800 p-4 shadow-sm space-y-2.5">
+                        <h3 className="text-xs font-black text-slate-200 flex items-center gap-2">
+                          <Landmark className="w-4 h-4 text-emerald-400" />
+                          <span>{t('Smart Money Flows', 'تدفقات السيولة الذكية والمؤسسات')}</span>
+                        </h3>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-[11px]">
+                          {[
+                            { label: t('Egyptian Inst.', 'مؤسسات مصرية'), val: activeBriefing.smart_money_flows.egyptians_inst_m },
+                            { label: t('Foreign Inst.', 'مؤسسات أجنبية'), val: activeBriefing.smart_money_flows.foreigners_inst_m },
+                            { label: t('Arab Inst.', 'مؤسسات عربية'), val: activeBriefing.smart_money_flows.arabs_inst_m },
+                            { label: t('Retail', 'الأفراد'), val: activeBriefing.smart_money_flows.retail_m },
+                          ]
+                            .filter((x) => x.val !== undefined)
+                            .map((flow) => (
+                              <div key={flow.label} className="rounded-xl bg-slate-950/60 px-2 py-2 border border-white/10">
+                                <span className="text-[9px] font-bold text-slate-400 block">{flow.label}</span>
+                                <span dir="ltr" className={`font-black font-mono-num ${(flow.val || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                  {fmtSignedNum(flow.val, 'M')}
+                                </span>
+                              </div>
+                            ))}
+                        </div>
+                        {activeBriefing.smart_money_flows.summary && (
+                          <p className="text-xs font-bold text-slate-300 leading-relaxed">
+                            {activeBriefing.smart_money_flows.summary}
+                          </p>
+                        )}
+                      </div>
+                    )}
+
+                    {!activeBriefing.commodities_and_macro && !activeBriefing.gold_outlook && !activeBriefing.smart_money_flows && (
+                      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs font-bold text-slate-400">
+                        {t('No commodities or gold data in this brief.', 'لا توجد بيانات سلع أو ذهب في هذا البريف.')}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-
-              {/* Section 1: Open Holdings (Expanded by Default) */}
-              {holdingCards.length > 0 && (
-                <div className="space-y-2.5">
-                  <h3 className="text-xs font-black text-amber-600 dark:text-amber-400 px-1 flex items-center gap-1.5">
-                    <Briefcase className="w-4 h-4" />
-                    <span>{t('Open Holdings (Top Priority)', 'مراكزي المفتوحة (أولوية قصوى)')}</span>
-                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-[10px] font-mono-num" dir="ltr">
-                      {holdingCards.length}
-                    </span>
-                  </h3>
-                  {holdingCards.map((c) => renderMorningCard(c, 'holding'))}
-                </div>
-              )}
-
-              {/* Section 2: Watchlist Opportunities (Collapsed by Default on Mobile) */}
-              {watchlistCards.length > 0 && (
-                <div className="space-y-2.5">
-                  <h3 className="text-xs font-black text-blue-600 dark:text-blue-400 px-1 flex items-center gap-1.5">
-                    <Eye className="w-4 h-4" />
-                    <span>{t('Watchlist Opportunities', 'فرص قائمة المراقبة')}</span>
-                    <span className="px-1.5 py-0.5 rounded-md bg-blue-500/15 text-[10px] font-mono-num" dir="ltr">
-                      {watchlistCards.length}
-                    </span>
-                  </h3>
-                  {watchlistCards.map((c) => renderMorningCard(c, 'watchlist'))}
-                </div>
-              )}
-
-              {holdingCards.length === 0 && watchlistCards.length === 0 && (
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs font-bold text-slate-400">
-                  {t('No cards match this filter.', 'لا توجد بطاقات تطابق هذا الفلتر.')}
-                </div>
-              )}
-
-              {/* Morning Radar & Gold Outlook */}
-              {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
-                <CollapsibleSection
-                  title={t('Pre-Auction Disclosures & Radar', 'إفصاحات الصباح والرادار')}
-                  icon={<FileCheck2 className="w-4 h-4 text-emerald-500" />}
-                  isOpen={!!expandedSections.radar}
-                  onToggle={() => toggleSection('radar')}
-                >
-                  <RumorRadarList items={activeBriefing.rumor_radar} t={t} />
-                </CollapsibleSection>
-              )}
-
-              {activeBriefing.gold_outlook && (
-                <CollapsibleSection
-                  title={t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}
-                  icon={<Coins className="w-4 h-4 text-amber-500" />}
-                  isOpen={!!expandedSections.gold}
-                  onToggle={() => toggleSection('gold')}
-                >
-                  <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
-                </CollapsibleSection>
-              )}
-            </div>
-          )}
-
-          {/* Fallback Gold & Radar when Morning Brief has no stock_cards */}
-          {subTab === 'morning_brief' && (!activeBriefing.stock_cards || activeBriefing.stock_cards.length === 0) && (
-            <>
-              {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
-                <CollapsibleSection
-                  title={t('Disclosures & Rumor Radar', 'رادار الإفصاحات والشائعات')}
-                  icon={<FileCheck2 className="w-4 h-4 text-emerald-500" />}
-                  isOpen={!!expandedSections.radar}
-                  onToggle={() => toggleSection('radar')}
-                >
-                  <RumorRadarList items={activeBriefing.rumor_radar} t={t} />
-                </CollapsibleSection>
-              )}
-              {activeBriefing.gold_outlook && (
-                <CollapsibleSection
-                  title={t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}
-                  icon={<Coins className="w-4 h-4 text-amber-500" />}
-                  isOpen={!!expandedSections.gold}
-                  onToggle={() => toggleSection('gold')}
-                >
-                  <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
-                </CollapsibleSection>
-              )}
-            </>
-          )}
+            );
+          })()}
 
           {activeBriefing.audit_note && (
             <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/70 p-3.5 flex items-start gap-2.5 text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
@@ -1259,33 +1355,179 @@ function RumorRadarList({
   );
 }
 
-function CollapsibleSection({
-  title,
-  icon,
-  isOpen,
-  onToggle,
-  children,
+function ExecutivePlanCard({
+  plan,
+  compact = false,
+  t,
 }: {
-  title: string;
-  icon: React.ReactNode;
-  isOpen: boolean;
-  onToggle: () => void;
-  children: React.ReactNode;
+  plan: NonNullable<DailyBriefing['executive_plan']>;
+  compact?: boolean;
+  t: (en: string, ar: string) => string;
 }) {
+  const stance = (plan.market_stance || '').trim();
+  const stanceTone =
+    /هجومي|شراء|إيجابي|offensive|bull/i.test(stance)
+      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+      : /دفاع|حذر|تحوط|defensive|cautious/i.test(stance)
+        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+        : 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/30';
+
+  if (!stance && !plan.top_priority && (!plan.session_rules || plan.session_rules.length === 0)) {
+    return null;
+  }
+
   return (
-    <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-start hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition"
-      >
-        <span className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
-          {icon}
-          {title}
+    <div
+      className={`rounded-3xl border border-amber-500/30 bg-gradient-to-br from-amber-50/90 via-white to-orange-50/60 dark:from-slate-900 dark:via-slate-900 dark:to-amber-950/20 ${
+        compact ? 'p-3.5' : 'p-4 sm:p-5'
+      } shadow-sm space-y-2.5`}
+    >
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <span className="text-xs font-black text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+          <Target className="w-4 h-4 text-amber-500 shrink-0" />
+          <span>{t('Executive Session Plan', 'الخلاصة التنفيذية وخطة الجلسة')}</span>
         </span>
-        {isOpen ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
-      </button>
-      {isOpen && <div className="px-4 pb-4 pt-1">{children}</div>}
+        {stance && (
+          <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-xl border ${stanceTone}`}>
+            {stance}
+          </span>
+        )}
+      </div>
+
+      {plan.top_priority && (
+        <p className={`${compact ? 'text-xs' : 'text-sm'} font-black text-slate-900 dark:text-white leading-relaxed`}>
+          {plan.top_priority}
+        </p>
+      )}
+
+      {!compact && plan.session_rules && plan.session_rules.length > 0 && (
+        <ul className="space-y-1.5 pt-1 border-t border-amber-500/15">
+          {plan.session_rules.slice(0, 4).map((rule, idx) => (
+            <li key={idx} className="flex items-start gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 leading-relaxed">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+              <span>{rule}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function readMacroText(field?: string | { title?: string; summary?: string; note?: string }): string {
+  if (!field) return '';
+  if (typeof field === 'string') return field;
+  return [field.title, field.summary, field.note].filter(Boolean).join(' — ');
+}
+
+function MacroLogisticsCards({
+  data,
+  t,
+}: {
+  data: NonNullable<DailyBriefing['macro_and_logistics']>;
+  t: (en: string, ar: string) => string;
+}) {
+  const cards = [
+    {
+      key: 'fed',
+      title: t('Fed & Global Liquidity', 'الفيدرالي والسيولة العالمية'),
+      icon: <Globe className="w-4 h-4 text-sky-500 shrink-0" />,
+      tone: 'border-sky-500/25 bg-sky-50/50 dark:bg-sky-950/20',
+      text: readMacroText(data.fed_and_global),
+    },
+    {
+      key: 'egypt',
+      title: t('Egypt Public Finance', 'المالية العامة ومصر'),
+      icon: <Landmark className="w-4 h-4 text-emerald-500 shrink-0" />,
+      tone: 'border-emerald-500/25 bg-emerald-50/50 dark:bg-emerald-950/20',
+      text: readMacroText(data.egypt_public_finance),
+    },
+    {
+      key: 'shipping',
+      title: t('Shipping & Logistics', 'الشحن واللوجستيات والملاحة'),
+      icon: <Ship className="w-4 h-4 text-indigo-500 shrink-0" />,
+      tone: 'border-indigo-500/25 bg-indigo-50/50 dark:bg-indigo-950/20',
+      text: readMacroText(data.shipping_and_logistics),
+    },
+  ].filter((c) => c.text.trim().length > 0);
+
+  if (cards.length === 0) return null;
+
+  return (
+    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+      {cards.map((c) => (
+        <div key={c.key} className={`rounded-3xl border p-4 shadow-xs space-y-2 ${c.tone}`}>
+          <div className="flex items-center gap-2 text-xs font-black text-slate-900 dark:text-white">
+            {c.icon}
+            <span>{c.title}</span>
+          </div>
+          <p className="text-xs font-bold text-slate-700 dark:text-slate-300 leading-relaxed">{c.text}</p>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function CommoditiesMacroGrid({
+  data,
+  t,
+}: {
+  data: NonNullable<DailyBriefing['commodities_and_macro']>;
+  t: (en: string, ar: string) => string;
+}) {
+  const items = [
+    { label: t('Aluminum (LME)', 'الألومنيوم (LME)'), q: data.lme_aluminum },
+    { label: t('Urea', 'اليوريا'), q: data.urea },
+    { label: t('Brent Crude', 'خام برنت'), q: data.brent },
+    { label: t('Gold (XAUUSD)', 'الذهب (XAUUSD)'), q: data.gold_xauusd },
+    { label: t('Gold 24K (EGP)', 'ذهب عيار 24 (ج.م)'), q: data.gold_egp_24k },
+    data.usd_egp
+      ? {
+          label: t('USD / EGP', 'الدولار / الجنيه'),
+          q: {
+            price: data.usd_egp.rate,
+            change_pct: data.usd_egp.change_pct,
+            impact: data.usd_egp.note,
+          },
+        }
+      : null,
+  ].filter((x): x is { label: string; q: NonNullable<typeof x>['q'] } => Boolean(x && x.q));
+
+  return (
+    <div className="space-y-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+        {items.map((item) => (
+          <div
+            key={item.label}
+            className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-3 space-y-1"
+          >
+            <span className="text-[10px] font-bold text-slate-500 block">{item.label}</span>
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
+                {item.q!.price}
+              </span>
+              {item.q!.change_pct !== undefined && (
+                <span
+                  dir="ltr"
+                  className={`text-[10px] font-black font-mono-num ${
+                    item.q!.change_pct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                  }`}
+                >
+                  {fmtSignedNum(item.q!.change_pct, '%')}
+                </span>
+              )}
+            </div>
+            {item.q!.impact && (
+              <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-snug">{item.q!.impact}</p>
+            )}
+          </div>
+        ))}
+      </div>
+      {data.geopolitics && (
+        <div className="rounded-2xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
+          🌐 <b>{t('Geopolitics:', 'الجيوسياسة:')}</b> {data.geopolitics}
+        </div>
+      )}
     </div>
   );
 }

@@ -88,14 +88,30 @@ export interface GoldOutlook {
   action_note: string;
 }
 
+export interface ExecutivePlan {
+  market_stance?: string;
+  top_priority?: string;
+  session_rules?: string[];
+}
+
+export type MacroLogisticsField = string | { title?: string; summary?: string; note?: string };
+
+export interface MacroAndLogistics {
+  fed_and_global?: MacroLogisticsField;
+  egypt_public_finance?: MacroLogisticsField;
+  shipping_and_logistics?: MacroLogisticsField;
+}
+
 export interface DailyBriefing {
   id: string;
   date: string; // YYYY-MM-DD
   type: BriefingType;
   title?: string;
+  executive_plan?: ExecutivePlan;
   market_summary?: MarketSummary;
   smart_money_flows?: SmartMoneyFlows;
   commodities_and_macro?: CommoditiesAndMacro;
+  macro_and_logistics?: MacroAndLogistics;
   domino_insights?: DominoInsight[];
   rumor_radar?: RumorRadarItem[];
   stock_cards?: BriefingStockCard[];
