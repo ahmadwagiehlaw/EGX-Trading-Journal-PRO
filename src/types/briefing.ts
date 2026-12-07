@@ -36,7 +36,7 @@ export interface CommoditiesAndMacro {
   brent?: CommodityQuote;
   gold_xauusd?: CommodityQuote;
   gold_egp_24k?: CommodityQuote;
-  usd_egp?: { rate: number | string; note?: string };
+  usd_egp?: { rate: number | string; change_pct?: number; note?: string };
   geopolitics?: string;
 }
 
@@ -60,15 +60,23 @@ export interface RumorRadarItem {
 export interface BriefingStockCard {
   symbol: string;
   name_ar?: string;
+  portfolio_status?: 'holding' | 'watchlist';
   action: StockAction;
+  current_price?: number;
   regime?: string;
   rsi?: number;
   rs_vs_egx30?: string;
+  ema21?: number;
+  ema55?: number;
+  atr?: number;
+  rvol?: number;
+  shakeout_level?: number;
   entry_zone?: string;
   stop?: number;
   target1?: number;
   target2?: number;
   max_shares_1pct_25pct?: number;
+  tradingview_url?: string;
   thesis: string;
   catalysts?: string[];
 }

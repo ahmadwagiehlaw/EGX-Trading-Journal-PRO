@@ -48,7 +48,7 @@
 }
 
 .font-mono-num {
-  font-family: var(--font-mono);
+  font-family: var(--font-mono), 'Cairo', ui-monospace, sans-serif;
   font-feature-settings: "tnum";
   font-variant-numeric: tabular-nums;
 }

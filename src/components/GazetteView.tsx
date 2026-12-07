@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, lazy, Suspense } from 'react';
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   Newspaper,
@@ -6,7 +6,6 @@ import {
   Moon,
   Globe,
   ShieldAlert,
-  CheckCircle2,
   ExternalLink,
   ChevronDown,
   ChevronUp,
@@ -16,11 +15,20 @@ import {
   Coins,
   FileCheck2,
   Radio,
+  LineChart,
+  Briefcase,
+  Eye,
+  ChevronsUpDown,
 } from 'lucide-react';
 import { db } from '../lib/firebase';
 import { useTrades } from '../context/TradeContext';
 import { useLang } from '../context/LanguageContext';
+import { computePositionMetrics } from '../utils/calculations';
 import type { DailyBriefing, BriefingType, StockAction, BriefingStockCard } from '../types/briefing';
+
+const LazyTradingViewChart = lazy(() =>
+  import('react-ts-tradingview-widgets').then((m) => ({ default: m.AdvancedRealTimeChart }))
+);
 
 const ACTION_META: Record<StockAction, { en: string; ar: string; cls: string; border: string }> = {
   conditional_buy: {
@@ -55,9 +63,30 @@ const ACTION_META: Record<StockAction, { en: string; ar: string; cls: string; bo
   },
 };
 
+type QuickFilter = 'all' | 'holding' | 'conditional_buy' | 'trim';
+
 function fmtSignedNum(v?: number, suffix = '') {
   if (v === undefined || v === null || !Number.isFinite(v)) return '—';
   return `${v > 0 ? '+' : ''}${v.toLocaleString('en-US', { maximumFractionDigits: 2 })}${suffix}`;
+}
+
+function fmtNum(v?: number) {
+  if (v === undefined || v === null || !Number.isFinite(v)) return '—';
+  return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+}
+
+function fmtSharesWord(count: number, isEn: boolean): string {
+  if (isEn) return count === 1 ? 'share' : 'shares';
+  const mod100 = Math.abs(count) % 100;
+  if (count === 2) return 'سهمان';
+  if (mod100 >= 3 && mod100 <= 10) return 'أسهم';
+  return 'سهم';
+}
+
+function parseEntryBounds(entryZone?: string): { min: number; max: number } | null {
+  const nums = (entryZone || '').match(/\d+(\.\d+)?/g)?.map(Number).filter((n) => Number.isFinite(n) && n > 0) || [];
+  if (nums.length === 0) return null;
+  return { min: Math.min(...nums), max: Math.max(...nums) };
 }
 
 function computeSuggestedMaxShares(card: BriefingStockCard, activeCapital: number, riskPct: number): number | null {
@@ -65,8 +94,8 @@ function computeSuggestedMaxShares(card: BriefingStockCard, activeCapital: numbe
     return card.max_shares_1pct_25pct;
   }
   if (!activeCapital || activeCapital <= 0 || !card.stop || card.stop <= 0) return null;
-  const nums = (card.entry_zone || '').match(/\d+(\.\d+)?/g)?.map(Number).filter(n => n > 0) || [];
-  const entry = nums.length > 0 ? nums[0] : 0;
+  const bounds = parseEntryBounds(card.entry_zone);
+  const entry = bounds ? bounds.min : card.current_price || 0;
   if (entry <= card.stop) return null;
   const riskBudget = activeCapital * (riskPct / 100);
   const byRisk = Math.floor(riskBudget / (entry - card.stop));
@@ -74,8 +103,15 @@ function computeSuggestedMaxShares(card: BriefingStockCard, activeCapital: numbe
   return Math.max(0, Math.min(byRisk, byCap25));
 }
 
+function resolvePortfolioStatus(card: BriefingStockCard, holdingSet: Set<string>): 'holding' | 'watchlist' {
+  if (card.portfolio_status === 'holding' || card.portfolio_status === 'watchlist') {
+    return card.portfolio_status;
+  }
+  return holdingSet.has(card.symbol.toUpperCase()) ? 'holding' : 'watchlist';
+}
+
 export default function GazetteView() {
-  const { activeCapital, defaultRisk } = useTrades();
+  const { activeCapital, defaultRisk, positions, commissionRate } = useTrades();
   const { dir, t, isEn } = useLang();
   const [subTab, setSubTab] = useState<BriefingType>(() => {
     const h = new Date().getHours();
@@ -84,13 +120,25 @@ export default function GazetteView() {
   const [briefings, setBriefings] = useState<DailyBriefing[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState<string>('');
+  const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
+  const [openCharts, setOpenCharts] = useState<Record<string, boolean>>({});
   const [expandedSections, setExpandedSections] = useState<Record<string, boolean>>({
     macro: true,
     domino: true,
     radar: true,
     gold: true,
   });
+
+  const holdingSymbols = useMemo(() => {
+    const s = new Set<string>();
+    positions.forEach((p) => {
+      if (computePositionMetrics(p, commissionRate).isOpen) {
+        s.add(p.symbol.toUpperCase());
+      }
+    });
+    return s;
+  }, [positions, commissionRate]);
 
   useEffect(() => {
     const q = query(collection(db, 'daily_briefings'), orderBy('date', 'desc'));
@@ -132,14 +180,234 @@ export default function GazetteView() {
     [filteredByType, selectedDate]
   );
 
-  const toggleCard = (key: string) =>
-    setExpandedCards((prev) => ({ ...prev, [key]: !prev[key] }));
+  const isDesktopInitial = typeof window !== 'undefined' ? window.innerWidth >= 1024 : false;
+
+  const isMorningCardOpen = (symbol: string, status: 'holding' | 'watchlist') => {
+    const k = `mb_${symbol}`;
+    if (k in expandedCards) return expandedCards[k];
+    return status === 'holding' ? true : isDesktopInitial;
+  };
+
+  const toggleCard = (key: string, currentVal?: boolean) =>
+    setExpandedCards((prev) => ({
+      ...prev,
+      [key]: key in prev ? !prev[key] : !(currentVal ?? false),
+    }));
+
+  const toggleChart = (symbol: string) =>
+    setOpenCharts((prev) => ({ ...prev, [symbol]: !prev[symbol] }));
 
   const toggleSection = (key: string) =>
     setExpandedSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
+  // Categorized & filtered morning brief cards
+  const { holdingCards, watchlistCards, allMorningExpanded } = useMemo(() => {
+    const cards = activeBriefing?.stock_cards || [];
+    const filtered = cards.filter((c) => {
+      const status = resolvePortfolioStatus(c, holdingSymbols);
+      if (quickFilter === 'holding') return status === 'holding';
+      if (quickFilter === 'conditional_buy') return c.action === 'conditional_buy';
+      if (quickFilter === 'trim') return c.action === 'trim';
+      return true;
+    });
+    const holdings = filtered.filter((c) => resolvePortfolioStatus(c, holdingSymbols) === 'holding');
+    const watch = filtered.filter((c) => resolvePortfolioStatus(c, holdingSymbols) !== 'holding');
+    const allOpen =
+      filtered.length > 0 &&
+      filtered.every((c) => isMorningCardOpen(c.symbol, resolvePortfolioStatus(c, holdingSymbols)));
+    return { holdingCards: holdings, watchlistCards: watch, allMorningExpanded: allOpen };
+  }, [activeBriefing, holdingSymbols, quickFilter, expandedCards]);
+
+  const handleToggleAllMorning = () => {
+    const cards = activeBriefing?.stock_cards || [];
+    const target = !allMorningExpanded;
+    const next: Record<string, boolean> = { ...expandedCards };
+    cards.forEach((c) => {
+      next[`mb_${c.symbol}`] = target;
+    });
+    setExpandedCards(next);
+  };
+
+  const renderMorningCard = (card: BriefingStockCard, status: 'holding' | 'watchlist') => {
+    const meta = ACTION_META[card.action] || ACTION_META.watch;
+    const isOpen = isMorningCardOpen(card.symbol, status);
+    const maxShares = computeSuggestedMaxShares(card, activeCapital, defaultRisk);
+    const chartUrl = card.tradingview_url || `https://www.tradingview.com/symbols/EGX-${card.symbol}/`;
+    const isChartOpen = !!openCharts[`mb_${card.symbol}`];
+
+    return (
+      <div
+        key={card.symbol}
+        className={`rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden ${meta.border}`}
+      >
+        <button
+          type="button"
+          onClick={() => toggleCard(`mb_${card.symbol}`, isOpen)}
+          className={`w-full p-3.5 sm:p-4 flex items-center justify-between gap-2 ${isEn ? 'text-left' : 'text-right'}`}
+        >
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <span className="text-base sm:text-lg font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
+              {card.symbol}
+            </span>
+            {card.current_price !== undefined && card.current_price > 0 && (
+              <span className="text-xs font-black font-mono-num px-2 py-0.5 rounded-lg bg-slate-900 dark:bg-white text-white dark:text-slate-900" dir="ltr">
+                {fmtNum(card.current_price)}
+              </span>
+            )}
+            {card.name_ar && (
+              <span className="text-xs font-bold text-slate-500 truncate max-w-[140px]">{card.name_ar}</span>
+            )}
+            <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-xl border ${meta.cls}`}>
+              {t(meta.en, meta.ar)}
+            </span>
+          </div>
+          {isOpen ? (
+            <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+          ) : (
+            <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+          )}
+        </button>
+
+        {isOpen && (
+          <div className="px-3.5 sm:px-4 pb-4 space-y-3 border-t border-slate-100 dark:border-slate-800 pt-3">
+            {/* Technical Chips */}
+            <div className="flex flex-wrap gap-1.5 text-[10px] font-black">
+              {card.regime && (
+                <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                  Regime: {card.regime}
+                </span>
+              )}
+              {card.rsi !== undefined && (
+                <span className="px-2 py-1 rounded-lg bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono-num" dir="ltr">
+                  RSI: {card.rsi}
+                </span>
+              )}
+              {card.rs_vs_egx30 && (
+                <span className="px-2 py-1 rounded-lg bg-purple-500/10 text-purple-700 dark:text-purple-300">
+                  RS vs EGX30: {card.rs_vs_egx30}
+                </span>
+              )}
+              {(card.ema21 !== undefined || card.ema55 !== undefined) && (
+                <span className="px-2 py-1 rounded-lg bg-sky-500/10 text-sky-700 dark:text-sky-300 font-mono-num" dir="ltr">
+                  EMA21/55: {card.ema21 ?? '—'} / {card.ema55 ?? '—'}
+                </span>
+              )}
+              {card.atr !== undefined && (
+                <span className="px-2 py-1 rounded-lg bg-teal-500/10 text-teal-700 dark:text-teal-300 font-mono-num" dir="ltr">
+                  ATR: {card.atr}
+                </span>
+              )}
+              {card.rvol !== undefined && (
+                <span className="px-2 py-1 rounded-lg bg-amber-500/10 text-amber-700 dark:text-amber-300 font-mono-num" dir="ltr">
+                  RVOL: {card.rvol}×
+                </span>
+              )}
+              {card.shakeout_level !== undefined && (
+                <span className="px-2 py-1 rounded-lg bg-orange-500/15 text-orange-700 dark:text-orange-300 border border-orange-500/25">
+                  {t('Shakeout:', 'سحب سيولة:')}{' '}
+                  <span dir="ltr" className="font-mono-num">{fmtNum(card.shakeout_level)}</span>
+                </span>
+              )}
+            </div>
+
+            {/* Entry / Stop / T1 / T2 Grid — 2x2 on Mobile, 4-col on sm+ */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+              <div className="rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-800/50 p-2">
+                <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 block">{t('Entry', 'الدخول')}</span>
+                <span className="text-xs font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
+                  {card.entry_zone || '—'}
+                </span>
+              </div>
+              <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-800/50 p-2">
+                <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 block">{t('Stop', 'الوقف')}</span>
+                <span className="text-xs font-black font-mono-num text-rose-700 dark:text-rose-300" dir="ltr">
+                  {fmtNum(card.stop)}
+                </span>
+              </div>
+              <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 p-2">
+                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block">{t('Target T1', 'هدف T1')}</span>
+                <span className="text-xs font-black font-mono-num text-emerald-700 dark:text-emerald-300" dir="ltr">
+                  {fmtNum(card.target1)}
+                </span>
+              </div>
+              <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 p-2">
+                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block">{t('Target T2', 'هدف T2')}</span>
+                <span className="text-xs font-black font-mono-num text-emerald-700 dark:text-emerald-300" dir="ltr">
+                  {fmtNum(card.target2)}
+                </span>
+              </div>
+            </div>
+
+            {/* Visual Price Ladder Bar + R:R */}
+            <PriceLadderBar card={card} t={t} />
+
+            {/* Max Suggested Shares (1% risk / 25% cap) — Clean separate LTR number + native Arabic word */}
+            {maxShares !== null && (
+              <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 flex items-center justify-between gap-2 text-xs font-black">
+                <span className="text-amber-800 dark:text-amber-200">
+                  {t('Max Suggested Qty (1% Risk / 25% Cap):', 'أقصى كمية مقترحة (1% مخاطرة / 25% سقف):')}
+                </span>
+                <span className="text-amber-700 dark:text-amber-300 shrink-0">
+                  <span dir="ltr" className="font-mono-num">{maxShares.toLocaleString('en-US')}</span>{' '}
+                  <span>{fmtSharesWord(maxShares, isEn)}</span>
+                </span>
+              </div>
+            )}
+
+            <p className="text-xs font-bold text-slate-700 dark:text-slate-300 leading-relaxed">{card.thesis}</p>
+
+            {card.catalysts && card.catalysts.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {card.catalysts.map((c, i) => (
+                  <span
+                    key={i}
+                    className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300"
+                  >
+                    • {c}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            {/* On-Demand Chart Bar */}
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => toggleChart(`mb_${card.symbol}`)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[11px] font-black border transition ${
+                  isChartOpen
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                    : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700'
+                }`}
+              >
+                <LineChart className="w-3.5 h-3.5" />
+                <span>{isChartOpen ? t('Hide Chart', 'إخفاء الشارت') : t('Show Chart 📈', '📈 عرض الشارت')}</span>
+              </button>
+              <a
+                href={chartUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[11px] font-black text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                <span>TradingView</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+
+            {isChartOpen && <OnDemandChart symbol={card.symbol} isEn={isEn} />}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="w-full max-w-4xl mx-auto space-y-4 overflow-x-hidden pb-6" dir={dir}>
+    <div
+      className={`w-full mx-auto space-y-4 overflow-x-hidden pb-24 transition-all ${
+        subTab === 'evening_gazette' ? 'max-w-7xl' : 'max-w-4xl'
+      }`}
+      dir={dir}
+    >
       {/* Top Dual-Mode Switcher (Mobile-First for iPhone 16 Pro) */}
       <div className="bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl rounded-3xl p-2 border border-slate-200/80 dark:border-slate-800 shadow-sm">
         <div className="grid grid-cols-2 gap-1.5">
@@ -169,25 +437,42 @@ export default function GazetteView() {
           </button>
         </div>
 
-        {/* Date Archive Strip */}
+        {/* Date Archive Strip + Dropdown Selector */}
         {availableDates.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pt-2.5 pb-1 px-1 [&::-webkit-scrollbar]:hidden">
-            <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0 mx-1" />
-            {availableDates.map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => setSelectedDate(d)}
+          <div className="flex items-center justify-between gap-2 pt-2.5 pb-1 px-1">
+            <div className="flex items-center gap-1.5 overflow-x-auto min-w-0 flex-1 [&::-webkit-scrollbar]:hidden">
+              <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0 mx-1" />
+              {availableDates.map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setSelectedDate(d)}
+                  dir="ltr"
+                  className={`shrink-0 px-3 py-1 rounded-xl text-[11px] font-black font-mono-num border transition ${
+                    d === activeBriefing?.date
+                      ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                      : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {d}
+                </button>
+              ))}
+            </div>
+            {availableDates.length > 1 && (
+              <select
+                value={activeBriefing?.date || ''}
+                onChange={(e) => setSelectedDate(e.target.value)}
                 dir="ltr"
-                className={`shrink-0 px-3 py-1 rounded-xl text-[11px] font-black font-mono-num border transition ${
-                  d === activeBriefing?.date
-                    ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                    : 'bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                }`}
+                aria-label={t('Select archived briefing date', 'اختيار تاريخ التقرير')}
+                className="shrink-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-black font-mono-num text-slate-700 dark:text-slate-200"
               >
-                {d}
-              </button>
-            ))}
+                {availableDates.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
         )}
       </div>
@@ -209,7 +494,9 @@ export default function GazetteView() {
           </h3>
           <p className="text-xs font-bold text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto">
             {t('Once your AI agent posts the daily report to ', 'عند إرسال وكيل الذكاء الاصطناعي التقرير اليومي إلى ')}
-            <code dir="ltr" className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400">/api/agent/briefing</code>
+            <code dir="ltr" className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-indigo-600 dark:text-indigo-400">
+              /api/agent/briefing
+            </code>
             {t(', it will appear here in real time.', ' سيظهر هنا لحظياً.')}
           </p>
         </div>
@@ -236,14 +523,15 @@ export default function GazetteView() {
                 </div>
               </div>
 
-              {/* EGX30, EGX70 & Turnover */}
-              {(activeBriefing.market_summary.egx30 || activeBriefing.market_summary.egx70 || activeBriefing.market_summary.turnover_egp_m) && (
+              {(activeBriefing.market_summary.egx30 ||
+                activeBriefing.market_summary.egx70 ||
+                activeBriefing.market_summary.turnover_egp_m !== undefined) && (
                 <div className="grid grid-cols-3 gap-2">
                   {activeBriefing.market_summary.egx30 && (
                     <div className="rounded-2xl bg-white/[0.06] border border-white/10 p-2.5 text-center">
                       <span className="text-[10px] font-bold text-slate-400 block">EGX30</span>
                       <span className="text-sm sm:text-base font-black font-mono-num block mt-0.5" dir="ltr">
-                        {activeBriefing.market_summary.egx30.value.toLocaleString()}
+                        {activeBriefing.market_summary.egx30.value.toLocaleString('en-US')}
                       </span>
                       <span
                         dir="ltr"
@@ -259,7 +547,7 @@ export default function GazetteView() {
                     <div className="rounded-2xl bg-white/[0.06] border border-white/10 p-2.5 text-center">
                       <span className="text-[10px] font-bold text-slate-400 block">EGX70</span>
                       <span className="text-sm sm:text-base font-black font-mono-num block mt-0.5" dir="ltr">
-                        {activeBriefing.market_summary.egx70.value.toLocaleString()}
+                        {activeBriefing.market_summary.egx70.value.toLocaleString('en-US')}
                       </span>
                       <span
                         dir="ltr"
@@ -283,7 +571,7 @@ export default function GazetteView() {
                 </div>
               )}
 
-              {/* Smart Money Flows (Institutions vs Retail) */}
+              {/* Smart Money Flows */}
               {activeBriefing.smart_money_flows && (
                 <div className="rounded-2xl bg-white/[0.05] border border-white/10 p-3 space-y-2">
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center text-[11px]">
@@ -318,31 +606,40 @@ export default function GazetteView() {
             </div>
           )}
 
-          {/* TAB 1 SPECIFIC: EVENING GAZETTE */}
+          {/* TAB 1 SPECIFIC: EVENING GAZETTE (Desktop-First Newspaper Grid) */}
           {subTab === 'evening_gazette' && (
             <>
-              {/* Signal Strip for Portfolio & Watchlist */}
+              {/* Balanced 3-Column Stock Signal Strip */}
               {activeBriefing.stock_cards && activeBriefing.stock_cards.length > 0 && (
                 <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-sm">
                   <h3 className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
                     <Radio className="w-4 h-4 text-emerald-500" />
                     {t('Signal Strip (Portfolio & Watchlist)', 'لوحة إشارات الأسهم (المحفظة والمراقبة)')}
                   </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
                     {activeBriefing.stock_cards.map((card) => {
                       const meta = ACTION_META[card.action] || ACTION_META.watch;
                       const isOpen = !!expandedCards[`sig_${card.symbol}`];
+                      const isChartOpen = !!openCharts[`sig_${card.symbol}`];
+                      const chartUrl = card.tradingview_url || `https://www.tradingview.com/symbols/EGX-${card.symbol}/`;
                       return (
                         <div
                           key={card.symbol}
-                          onClick={() => toggleCard(`sig_${card.symbol}`)}
-                          className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3 cursor-pointer transition ${meta.border}`}
+                          className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3 space-y-2 transition ${meta.border}`}
                         >
-                          <div className="flex items-center justify-between gap-2">
+                          <div
+                            onClick={() => toggleCard(`sig_${card.symbol}`, isOpen)}
+                            className="flex items-center justify-between gap-2 cursor-pointer"
+                          >
                             <div className="flex items-center gap-2 min-w-0">
                               <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
                                 {card.symbol}
                               </span>
+                              {card.current_price !== undefined && card.current_price > 0 && (
+                                <span className="text-[11px] font-black font-mono-num text-slate-600 dark:text-slate-300" dir="ltr">
+                                  {fmtNum(card.current_price)}
+                                </span>
+                              )}
                               {card.regime && (
                                 <span className="text-[10px] font-bold text-slate-500 truncate">{card.regime}</span>
                               )}
@@ -351,9 +648,43 @@ export default function GazetteView() {
                               {t(meta.en, meta.ar)}
                             </span>
                           </div>
-                          <p className={`text-xs font-bold text-slate-600 dark:text-slate-300 mt-1.5 leading-relaxed ${isOpen ? '' : 'line-clamp-2'}`}>
+
+                          <p
+                            onClick={() => toggleCard(`sig_${card.symbol}`, isOpen)}
+                            className={`text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed cursor-pointer ${
+                              isOpen ? '' : 'line-clamp-2'
+                            }`}
+                          >
                             {card.thesis}
                           </p>
+
+                          <PriceLadderBar card={card} t={t} compact />
+
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => toggleChart(`sig_${card.symbol}`)}
+                              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-black border transition ${
+                                isChartOpen
+                                  ? 'bg-indigo-600 text-white border-indigo-600'
+                                  : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                              }`}
+                            >
+                              <LineChart className="w-3 h-3" />
+                              <span>{isChartOpen ? t('Hide Chart', 'إخفاء الشارت') : t('Chart 📈', '📈 عرض الشارت')}</span>
+                            </button>
+                            <a
+                              href={chartUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[10px] font-black text-blue-600 dark:text-blue-400 hover:underline"
+                            >
+                              <span>TradingView</span>
+                              <ExternalLink className="w-2.5 h-2.5" />
+                            </a>
+                          </div>
+
+                          {isChartOpen && <OnDemandChart symbol={card.symbol} isEn={isEn} />}
                         </div>
                       );
                     })}
@@ -361,308 +692,263 @@ export default function GazetteView() {
                 </div>
               )}
 
-              {/* Commodities & Macro (Reading Between the Lines) */}
-              {activeBriefing.commodities_and_macro && (
-                <CollapsibleSection
-                  title={t('Reading Between the Lines (Commodities & Macro)', 'قراءة ما بين السطور (السلع والماكرو)')}
-                  icon={<Globe className="w-4 h-4 text-sky-500" />}
-                  isOpen={!!expandedSections.macro}
-                  onToggle={() => toggleSection('macro')}
-                >
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                    {[
-                      { label: t('Aluminum (LME)', 'الألومنيوم (LME)'), q: activeBriefing.commodities_and_macro.lme_aluminum },
-                      { label: t('Urea', 'اليوريا'), q: activeBriefing.commodities_and_macro.urea },
-                      { label: t('Brent Crude', 'خام برنت'), q: activeBriefing.commodities_and_macro.brent },
-                      { label: t('Gold (XAUUSD)', 'الذهب (XAUUSD)'), q: activeBriefing.commodities_and_macro.gold_xauusd },
-                      { label: t('Gold 24K (EGP)', 'ذهب عيار 24 (ج.م)'), q: activeBriefing.commodities_and_macro.gold_egp_24k },
-                      activeBriefing.commodities_and_macro.usd_egp
-                        ? {
-                            label: t('USD / EGP', 'الدولار / الجنيه'),
-                            q: {
-                              price: activeBriefing.commodities_and_macro.usd_egp.rate,
-                              impact: activeBriefing.commodities_and_macro.usd_egp.note,
-                            },
-                          }
-                        : null,
-                    ]
-                      .filter((x): x is { label: string; q: NonNullable<typeof x>['q'] } => Boolean(x && x.q))
-                      .map((item) => (
-                        <div
-                          key={item.label}
-                          className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-3 space-y-1"
-                        >
-                          <span className="text-[10px] font-bold text-slate-500 block">{item.label}</span>
-                          <div className="flex items-baseline justify-between gap-1">
-                            <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
-                              {item.q!.price}
-                            </span>
-                            {item.q!.change_pct !== undefined && (
-                              <span
-                                dir="ltr"
-                                className={`text-[10px] font-black font-mono-num ${
-                                  item.q!.change_pct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                                }`}
-                              >
-                                {fmtSignedNum(item.q!.change_pct, '%')}
-                              </span>
-                            )}
-                          </div>
-                          {item.q!.impact && (
-                            <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-snug">
-                              {item.q!.impact}
-                            </p>
-                          )}
-                        </div>
-                      ))}
-                  </div>
-                  {activeBriefing.commodities_and_macro.geopolitics && (
-                    <div className="mt-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
-                      🌐 <b>{t('Geopolitics:', 'الجيوسياسة:')}</b> {activeBriefing.commodities_and_macro.geopolitics}
-                    </div>
-                  )}
-                </CollapsibleSection>
-              )}
-
-              {/* Domino Causal Insights */}
-              {activeBriefing.domino_insights && activeBriefing.domino_insights.length > 0 && (
-                <CollapsibleSection
-                  title={t('Cause & Effect Chains (Domino Effect)', 'سلاسل السبب والنتيجة (Domino Effect)')}
-                  icon={<Sparkles className="w-4 h-4 text-purple-500" />}
-                  isOpen={!!expandedSections.domino}
-                  onToggle={() => toggleSection('domino')}
-                >
-                  <div className="space-y-2.5">
-                    {activeBriefing.domino_insights.map((d, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2 text-xs"
-                      >
-                        <div className="font-black text-slate-900 dark:text-white leading-relaxed">
-                          📰 {d.news}
-                        </div>
-                        <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-300 font-bold leading-relaxed">
-                          <ArrowLeft className={`w-3.5 h-3.5 text-indigo-500 shrink-0 mt-1 ${isEn ? 'rotate-180' : ''}`} />
-                          <span>{d.market_reaction}</span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5 pt-1">
-                          {d.beneficiaries?.map((s) => (
-                            <span key={`b_${s}`} className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
-                              ▲ {t('Beneficiary:', 'مستفيد:')} {s}
-                            </span>
+              {/* Desktop 2-Column Analytical Newspaper Grid */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                <div className="space-y-4">
+                  {/* Commodities & Macro */}
+                  {activeBriefing.commodities_and_macro && (
+                    <CollapsibleSection
+                      title={t('Reading Between the Lines (Commodities & Macro)', 'قراءة ما بين السطور (السلع والماكرو)')}
+                      icon={<Globe className="w-4 h-4 text-sky-500" />}
+                      isOpen={!!expandedSections.macro}
+                      onToggle={() => toggleSection('macro')}
+                    >
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                        {[
+                          { label: t('Aluminum (LME)', 'الألومنيوم (LME)'), q: activeBriefing.commodities_and_macro.lme_aluminum },
+                          { label: t('Urea', 'اليوريا'), q: activeBriefing.commodities_and_macro.urea },
+                          { label: t('Brent Crude', 'خام برنت'), q: activeBriefing.commodities_and_macro.brent },
+                          { label: t('Gold (XAUUSD)', 'الذهب (XAUUSD)'), q: activeBriefing.commodities_and_macro.gold_xauusd },
+                          { label: t('Gold 24K (EGP)', 'ذهب عيار 24 (ج.م)'), q: activeBriefing.commodities_and_macro.gold_egp_24k },
+                          activeBriefing.commodities_and_macro.usd_egp
+                            ? {
+                                label: t('USD / EGP', 'الدولار / الجنيه'),
+                                q: {
+                                  price: activeBriefing.commodities_and_macro.usd_egp.rate,
+                                  change_pct: activeBriefing.commodities_and_macro.usd_egp.change_pct,
+                                  impact: activeBriefing.commodities_and_macro.usd_egp.note,
+                                },
+                              }
+                            : null,
+                        ]
+                          .filter((x): x is { label: string; q: NonNullable<typeof x>['q'] } => Boolean(x && x.q))
+                          .map((item) => (
+                            <div
+                              key={item.label}
+                              className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-3 space-y-1"
+                            >
+                              <span className="text-[10px] font-bold text-slate-500 block">{item.label}</span>
+                              <div className="flex items-baseline justify-between gap-1">
+                                <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
+                                  {item.q!.price}
+                                </span>
+                                {item.q!.change_pct !== undefined && (
+                                  <span
+                                    dir="ltr"
+                                    className={`text-[10px] font-black font-mono-num ${
+                                      item.q!.change_pct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                                    }`}
+                                  >
+                                    {fmtSignedNum(item.q!.change_pct, '%')}
+                                  </span>
+                                )}
+                              </div>
+                              {item.q!.impact && (
+                                <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-snug">
+                                  {item.q!.impact}
+                                </p>
+                              )}
+                            </div>
                           ))}
-                          {d.harmed?.map((s) => (
-                            <span key={`h_${s}`} className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-black">
-                              ▼ {t('Harmed:', 'متضرر:')} {s}
-                            </span>
-                          ))}
-                        </div>
                       </div>
-                    ))}
-                  </div>
-                </CollapsibleSection>
-              )}
+                      {activeBriefing.commodities_and_macro.geopolitics && (
+                        <div className="mt-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
+                          🌐 <b>{t('Geopolitics:', 'الجيوسياسة:')}</b> {activeBriefing.commodities_and_macro.geopolitics}
+                        </div>
+                      )}
+                    </CollapsibleSection>
+                  )}
+
+                  {/* Gold Outlook */}
+                  {activeBriefing.gold_outlook && (
+                    <CollapsibleSection
+                      title={t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}
+                      icon={<Coins className="w-4 h-4 text-amber-500" />}
+                      isOpen={!!expandedSections.gold}
+                      onToggle={() => toggleSection('gold')}
+                    >
+                      <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
+                    </CollapsibleSection>
+                  )}
+                </div>
+
+                <div className="space-y-4">
+                  {/* Domino Causal Insights */}
+                  {activeBriefing.domino_insights && activeBriefing.domino_insights.length > 0 && (
+                    <CollapsibleSection
+                      title={t('Cause & Effect Chains (Domino Effect)', 'سلاسل السبب والنتيجة (Domino Effect)')}
+                      icon={<Sparkles className="w-4 h-4 text-purple-500" />}
+                      isOpen={!!expandedSections.domino}
+                      onToggle={() => toggleSection('domino')}
+                    >
+                      <div className="space-y-2.5">
+                        {activeBriefing.domino_insights.map((d, idx) => (
+                          <div
+                            key={idx}
+                            className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2 text-xs"
+                          >
+                            <div className="font-black text-slate-900 dark:text-white leading-relaxed">
+                              📰 {d.news}
+                            </div>
+                            <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-300 font-bold leading-relaxed">
+                              <ArrowLeft className={`w-3.5 h-3.5 text-indigo-500 shrink-0 mt-1 ${isEn ? 'rotate-180' : ''}`} />
+                              <span>{d.market_reaction}</span>
+                            </div>
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {d.beneficiaries?.map((s) => (
+                                <span key={`b_${s}`} className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                                  ▲ {t('Beneficiary:', 'مستفيد:')} {s}
+                                </span>
+                              ))}
+                              {d.harmed?.map((s) => (
+                                <span key={`h_${s}`} className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-black">
+                                  ▼ {t('Harmed:', 'متضرر:')} {s}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </CollapsibleSection>
+                  )}
+
+                  {/* Rumor Radar */}
+                  {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
+                    <CollapsibleSection
+                      title={t('Disclosures & Rumor Radar', 'رادار الإفصاحات والشائعات')}
+                      icon={<FileCheck2 className="w-4 h-4 text-emerald-500" />}
+                      isOpen={!!expandedSections.radar}
+                      onToggle={() => toggleSection('radar')}
+                    >
+                      <RumorRadarList items={activeBriefing.rumor_radar} t={t} />
+                    </CollapsibleSection>
+                  )}
+                </div>
+              </div>
             </>
           )}
 
-          {/* TAB 2 SPECIFIC: MORNING BRIEF EXECUTIVE CARDS */}
+          {/* TAB 2 SPECIFIC: MORNING BRIEF EXECUTIVE CARDS (Mobile-First 60s Triage) */}
           {subTab === 'morning_brief' && activeBriefing.stock_cards && activeBriefing.stock_cards.length > 0 && (
-            <div className="space-y-3">
-              <h3 className="text-xs font-black text-slate-700 dark:text-slate-200 px-1 flex items-center gap-1.5">
-                <CheckCircle2 className="w-4 h-4 text-amber-500" />
-                {t('Executive Action Cards', 'بطاقات القرارات التنفيذية')} ({activeBriefing.stock_cards.length})
-              </h3>
-              {activeBriefing.stock_cards.map((card) => {
-                const meta = ACTION_META[card.action] || ACTION_META.watch;
-                const isOpen = expandedCards[`mb_${card.symbol}`] ?? true;
-                const maxShares = computeSuggestedMaxShares(card, activeCapital, defaultRisk);
-                return (
-                  <div
-                    key={card.symbol}
-                    className={`rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-sm overflow-hidden ${meta.border}`}
-                  >
+            <div className="space-y-4">
+              {/* Quick Filters & Expand/Collapse All */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-white/90 dark:bg-slate-900/90 rounded-2xl p-2 border border-slate-200/80 dark:border-slate-800 shadow-xs">
+                <div className="flex items-center gap-1 overflow-x-auto [&::-webkit-scrollbar]:hidden">
+                  {(
+                    [
+                      ['all', t('All', 'الكل')],
+                      ['holding', t('My Holdings', 'محفظتي')],
+                      ['conditional_buy', t('Conditional Buy', 'شراء مشروط')],
+                      ['trim', t('Trim', 'تخفيف')],
+                    ] as [QuickFilter, string][]
+                  ).map(([val, label]) => (
                     <button
+                      key={val}
                       type="button"
-                      onClick={() => toggleCard(`mb_${card.symbol}`)}
-                      className={`w-full p-4 flex items-center justify-between gap-2 ${isEn ? 'text-left' : 'text-right'}`}
+                      onClick={() => setQuickFilter(val)}
+                      className={`shrink-0 px-3 py-1.5 rounded-xl text-[11px] font-black transition ${
+                        quickFilter === val
+                          ? 'bg-slate-900 dark:bg-amber-500 text-white'
+                          : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-wrap">
-                        <span className="text-lg font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
-                          {card.symbol}
-                        </span>
-                        {card.name_ar && (
-                          <span className="text-xs font-bold text-slate-500 truncate">{card.name_ar}</span>
-                        )}
-                        <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-xl border ${meta.cls}`}>
-                          {t(meta.en, meta.ar)}
-                        </span>
-                      </div>
-                      {isOpen ? <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />}
+                      {label}
                     </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleToggleAllMorning}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[11px] font-black text-slate-600 dark:text-slate-300"
+                >
+                  <ChevronsUpDown className="w-3.5 h-3.5" />
+                  <span>{allMorningExpanded ? t('Collapse All', 'طي الكل') : t('Expand All', 'توسيع الكل')}</span>
+                </button>
+              </div>
 
-                    {isOpen && (
-                      <div className="px-4 pb-4 space-y-3 border-t border-slate-100 dark:border-slate-800 pt-3">
-                        {/* Technical Chips */}
-                        <div className="flex flex-wrap gap-1.5 text-[10px] font-black">
-                          {card.regime && (
-                            <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                              Regime: {card.regime}
-                            </span>
-                          )}
-                          {card.rsi !== undefined && (
-                            <span className="px-2 py-1 rounded-lg bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 font-mono-num" dir="ltr">
-                              RSI: {card.rsi}
-                            </span>
-                          )}
-                          {card.rs_vs_egx30 && (
-                            <span className="px-2 py-1 rounded-lg bg-purple-500/10 text-purple-700 dark:text-purple-300">
-                              RS vs EGX30: {card.rs_vs_egx30}
-                            </span>
-                          )}
-                        </div>
+              {/* Section 1: Open Holdings (Expanded by Default) */}
+              {holdingCards.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-black text-amber-600 dark:text-amber-400 px-1 flex items-center gap-1.5">
+                    <Briefcase className="w-4 h-4" />
+                    <span>{t('Open Holdings (Top Priority)', 'مراكزي المفتوحة (أولوية قصوى)')}</span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-amber-500/15 text-[10px] font-mono-num" dir="ltr">
+                      {holdingCards.length}
+                    </span>
+                  </h3>
+                  {holdingCards.map((c) => renderMorningCard(c, 'holding'))}
+                </div>
+              )}
 
-                        {/* Entry / Stop / T1 / T2 Grid */}
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
-                          <div className="rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-800/50 p-2">
-                            <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400 block">{t('Entry', 'الدخول')}</span>
-                            <span className="text-xs font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
-                              {card.entry_zone || '—'}
-                            </span>
-                          </div>
-                          <div className="rounded-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/70 dark:border-rose-800/50 p-2">
-                            <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400 block">{t('Stop', 'الوقف')}</span>
-                            <span className="text-xs font-black font-mono-num text-rose-700 dark:text-rose-300" dir="ltr">
-                              {card.stop ?? '—'}
-                            </span>
-                          </div>
-                          <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 p-2">
-                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block">{t('Target T1', 'هدف T1')}</span>
-                            <span className="text-xs font-black font-mono-num text-emerald-700 dark:text-emerald-300" dir="ltr">
-                              {card.target1 ?? '—'}
-                            </span>
-                          </div>
-                          <div className="rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/50 p-2">
-                            <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 block">{t('Target T2', 'هدف T2')}</span>
-                            <span className="text-xs font-black font-mono-num text-emerald-700 dark:text-emerald-300" dir="ltr">
-                              {card.target2 ?? '—'}
-                            </span>
-                          </div>
-                        </div>
+              {/* Section 2: Watchlist Opportunities (Collapsed by Default on Mobile) */}
+              {watchlistCards.length > 0 && (
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-black text-blue-600 dark:text-blue-400 px-1 flex items-center gap-1.5">
+                    <Eye className="w-4 h-4" />
+                    <span>{t('Watchlist Opportunities', 'فرص قائمة المراقبة')}</span>
+                    <span className="px-1.5 py-0.5 rounded-md bg-blue-500/15 text-[10px] font-mono-num" dir="ltr">
+                      {watchlistCards.length}
+                    </span>
+                  </h3>
+                  {watchlistCards.map((c) => renderMorningCard(c, 'watchlist'))}
+                </div>
+              )}
 
-                        {/* Max Suggested Shares (1% risk / 25% cap) */}
-                        {maxShares !== null && (
-                          <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 flex items-center justify-between text-xs font-black">
-                            <span className="text-amber-800 dark:text-amber-200">{t('Max Suggested Qty (1% Risk / 25% Cap):', 'أقصى كمية مقترحة (1% مخاطرة / 25% سقف):')}</span>
-                            <span className="font-mono-num text-amber-700 dark:text-amber-300" dir="ltr">
-                              {maxShares.toLocaleString()} {t('shares', 'سهم')}
-                            </span>
-                          </div>
-                        )}
+              {holdingCards.length === 0 && watchlistCards.length === 0 && (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 text-center text-xs font-bold text-slate-400">
+                  {t('No cards match this filter.', 'لا توجد بطاقات تطابق هذا الفلتر.')}
+                </div>
+              )}
 
-                        <p className="text-xs font-bold text-slate-700 dark:text-slate-300 leading-relaxed">
-                          {card.thesis}
-                        </p>
+              {/* Morning Radar & Gold Outlook */}
+              {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
+                <CollapsibleSection
+                  title={t('Pre-Auction Disclosures & Radar', 'إفصاحات الصباح والرادار')}
+                  icon={<FileCheck2 className="w-4 h-4 text-emerald-500" />}
+                  isOpen={!!expandedSections.radar}
+                  onToggle={() => toggleSection('radar')}
+                >
+                  <RumorRadarList items={activeBriefing.rumor_radar} t={t} />
+                </CollapsibleSection>
+              )}
 
-                        {card.catalysts && card.catalysts.length > 0 && (
-                          <div className="flex flex-wrap gap-1.5">
-                            {card.catalysts.map((c, i) => (
-                              <span key={i} className="text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                • {c}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+              {activeBriefing.gold_outlook && (
+                <CollapsibleSection
+                  title={t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}
+                  icon={<Coins className="w-4 h-4 text-amber-500" />}
+                  isOpen={!!expandedSections.gold}
+                  onToggle={() => toggleSection('gold')}
+                >
+                  <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
+                </CollapsibleSection>
+              )}
             </div>
           )}
 
-          {/* RUMOR RADAR & OFFICIAL DISCLOSURES (Both Tabs) */}
-          {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
-            <CollapsibleSection
-              title={t('Disclosures & Rumor Radar', 'رادار الإفصاحات والشائعات')}
-              icon={<FileCheck2 className="w-4 h-4 text-emerald-500" />}
-              isOpen={!!expandedSections.radar}
-              onToggle={() => toggleSection('radar')}
-            >
-              <div className="space-y-2.5">
-                {activeBriefing.rumor_radar.map((item, idx) => {
-                  const isOfficial = item.tag === 'official_disclosure';
-                  return (
-                    <div
-                      key={idx}
-                      className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${
-                              isOfficial
-                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                                : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
-                            }`}
-                          >
-                            {isOfficial ? t('[Official Disclosure]', '[إفصاح رسمي]') : t('[Market Rumor]', '[شائعة سوق]')}
-                          </span>
-                          {item.ticker && (
-                            <span className="text-xs font-black font-mono-num text-blue-600 dark:text-blue-400" dir="ltr">
-                              {item.ticker}
-                            </span>
-                          )}
-                        </div>
-                        {item.source_url && (
-                          <a
-                            href={item.source_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[10px] font-black text-blue-600 dark:text-blue-400 hover:underline"
-                          >
-                            <span>{item.source_name || t('Source', 'المصدر')}</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
-                      </div>
-                      <h4 className="text-xs font-black text-slate-900 dark:text-white">{item.title}</h4>
-                      <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed">{item.summary}</p>
-                    </div>
-                  );
-                })}
-              </div>
-            </CollapsibleSection>
-          )}
-
-          {/* GOLD OUTLOOK & AUDIT NOTE */}
-          {activeBriefing.gold_outlook && (
-            <CollapsibleSection
-              title={t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}
-              icon={<Coins className="w-4 h-4 text-amber-500" />}
-              isOpen={!!expandedSections.gold}
-              onToggle={() => toggleSection('gold')}
-            >
-              <div className="space-y-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2 font-black">
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                    {t('Trend:', 'الاتجاه:')} {activeBriefing.gold_outlook.trend}
-                  </span>
-                  {activeBriefing.gold_outlook.support !== undefined && (
-                    <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono-num" dir="ltr">
-                      {t('Support:', 'دعم:')} {activeBriefing.gold_outlook.support}
-                    </span>
-                  )}
-                  {activeBriefing.gold_outlook.resistance !== undefined && (
-                    <span className="px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 font-mono-num" dir="ltr">
-                      {t('Resistance:', 'مقاومة:')} {activeBriefing.gold_outlook.resistance}
-                    </span>
-                  )}
-                </div>
-                <p className="font-bold text-slate-600 dark:text-slate-300 leading-relaxed">
-                  {activeBriefing.gold_outlook.action_note}
-                </p>
-              </div>
-            </CollapsibleSection>
+          {/* Fallback Gold & Radar when Morning Brief has no stock_cards */}
+          {subTab === 'morning_brief' && (!activeBriefing.stock_cards || activeBriefing.stock_cards.length === 0) && (
+            <>
+              {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
+                <CollapsibleSection
+                  title={t('Disclosures & Rumor Radar', 'رادار الإفصاحات والشائعات')}
+                  icon={<FileCheck2 className="w-4 h-4 text-emerald-500" />}
+                  isOpen={!!expandedSections.radar}
+                  onToggle={() => toggleSection('radar')}
+                >
+                  <RumorRadarList items={activeBriefing.rumor_radar} t={t} />
+                </CollapsibleSection>
+              )}
+              {activeBriefing.gold_outlook && (
+                <CollapsibleSection
+                  title={t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}
+                  icon={<Coins className="w-4 h-4 text-amber-500" />}
+                  isOpen={!!expandedSections.gold}
+                  onToggle={() => toggleSection('gold')}
+                >
+                  <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
+                </CollapsibleSection>
+              )}
+            </>
           )}
 
           {activeBriefing.audit_note && (
@@ -676,6 +962,240 @@ export default function GazetteView() {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+function PriceLadderBar({
+  card,
+  t,
+  compact = false,
+}: {
+  card: BriefingStockCard;
+  t: (en: string, ar: string) => string;
+  compact?: boolean;
+}) {
+  const entryBounds = parseEntryBounds(card.entry_zone);
+  const stop = card.stop && card.stop > 0 ? card.stop : undefined;
+  const shakeout = card.shakeout_level && card.shakeout_level > 0 ? card.shakeout_level : undefined;
+  const current = card.current_price && card.current_price > 0 ? card.current_price : undefined;
+  const t1 = card.target1 && card.target1 > 0 ? card.target1 : undefined;
+  const t2 = card.target2 && card.target2 > 0 ? card.target2 : undefined;
+
+  const vals = [stop, shakeout, current, entryBounds?.min, entryBounds?.max, t1, t2].filter(
+    (v): v is number => v !== undefined && Number.isFinite(v) && v > 0
+  );
+  if (vals.length < 2) return null;
+
+  const minVal = Math.min(...vals);
+  const maxVal = Math.max(...vals);
+  const span = maxVal - minVal || minVal * 0.05 || 1;
+  const lo = minVal - span * 0.06;
+  const hi = maxVal + span * 0.06;
+  const posPct = (v: number) => Math.max(2, Math.min(98, ((v - lo) / (hi - lo)) * 100));
+
+  const entryRef = entryBounds ? (entryBounds.min + entryBounds.max) / 2 : current;
+  const rr =
+    entryRef && stop && t1 && entryRef > stop && t1 > entryRef
+      ? ((t1 - entryRef) / (entryRef - stop)).toFixed(2)
+      : null;
+
+  return (
+    <div
+      dir="ltr"
+      className={`rounded-2xl bg-slate-900/95 dark:bg-slate-950/90 border border-slate-800 ${
+        compact ? 'px-2.5 py-2' : 'px-3 py-2.5'
+      } space-y-1.5`}
+    >
+      <div className="flex items-center justify-between text-[10px] font-black text-slate-400">
+        <span>{t('Price Ladder', 'سلم المستويات')}</span>
+        <div className="flex items-center gap-2">
+          {rr && (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono-num">
+              R:R 1:{rr}
+            </span>
+          )}
+          {current && <span className="text-white font-mono-num">Now {fmtNum(current)}</span>}
+        </div>
+      </div>
+
+      {/* Horizontal Ladder Track */}
+      <div className="relative h-5 flex items-center">
+        <div className="w-full h-1.5 rounded-full bg-gradient-to-r from-rose-500/80 via-sky-500/70 to-emerald-500/85" />
+
+        {/* Entry Zone Band */}
+        {entryBounds && (
+          <div
+            className="absolute h-2.5 rounded-full bg-blue-400/50 border border-blue-300"
+            style={{
+              left: `${posPct(entryBounds.min)}%`,
+              width: `${Math.max(2, posPct(entryBounds.max) - posPct(entryBounds.min))}%`,
+            }}
+            title={`Entry: ${card.entry_zone}`}
+          />
+        )}
+
+        {stop && (
+          <div
+            className="absolute -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-slate-900"
+            style={{ left: `${posPct(stop)}%` }}
+            title={`Stop: ${stop}`}
+          />
+        )}
+
+        {shakeout && (
+          <div
+            className="absolute -translate-x-1/2 w-1.5 h-3.5 rounded-sm bg-amber-400"
+            style={{ left: `${posPct(shakeout)}%` }}
+            title={`Shakeout: ${shakeout}`}
+          />
+        )}
+
+        {t1 && (
+          <div
+            className="absolute -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-slate-900"
+            style={{ left: `${posPct(t1)}%` }}
+            title={`T1: ${t1}`}
+          />
+        )}
+
+        {t2 && (
+          <div
+            className="absolute -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-emerald-600 ring-2 ring-slate-900"
+            style={{ left: `${posPct(t2)}%` }}
+            title={`T2: ${t2}`}
+          />
+        )}
+
+        {current && (
+          <div
+            className="absolute -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-white ring-2 ring-sky-400 shadow"
+            style={{ left: `${posPct(current)}%` }}
+            title={`Current: ${current}`}
+          />
+        )}
+      </div>
+
+      {!compact && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[9px] font-bold text-slate-400 font-mono-num">
+          {stop && <span className="text-rose-400">● Stop {fmtNum(stop)}</span>}
+          {shakeout && <span className="text-amber-300">▮ Shakeout {fmtNum(shakeout)}</span>}
+          {entryBounds && <span className="text-sky-300">▬ Entry {card.entry_zone}</span>}
+          {t1 && <span className="text-emerald-300">● T1 {fmtNum(t1)}</span>}
+          {t2 && <span className="text-emerald-500">● T2 {fmtNum(t2)}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function OnDemandChart({ symbol, isEn }: { symbol: string; isEn: boolean }) {
+  return (
+    <div className="h-[320px] w-full rounded-2xl overflow-hidden border border-slate-700/60 bg-slate-950">
+      <Suspense
+        fallback={
+          <div className="h-full flex items-center justify-center text-xs font-bold text-slate-400">
+            Loading chart...
+          </div>
+        }
+      >
+        <LazyTradingViewChart
+          symbol={`EGX:${symbol.toUpperCase()}`}
+          interval="D"
+          theme="dark"
+          locale={isEn ? 'en' : 'ar_AE'}
+          autosize
+          hide_side_toolbar={true}
+          allow_symbol_change={false}
+          studies={['MAExp@tv-basicstudies', 'RSI@tv-basicstudies']}
+          timezone="Africa/Cairo"
+        />
+      </Suspense>
+    </div>
+  );
+}
+
+function GoldOutlookBody({
+  outlook,
+  t,
+}: {
+  outlook: NonNullable<DailyBriefing['gold_outlook']>;
+  t: (en: string, ar: string) => string;
+}) {
+  return (
+    <div className="space-y-2 text-xs">
+      <div className="flex flex-wrap items-center gap-2 font-black">
+        <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300">
+          {t('Trend:', 'الاتجاه:')} {outlook.trend}
+        </span>
+        {outlook.support !== undefined && (
+          <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
+            <span>{t('Support:', 'دعم:')}</span>{' '}
+            <span dir="ltr" className="font-mono-num">{fmtNum(outlook.support)}</span>
+          </span>
+        )}
+        {outlook.resistance !== undefined && (
+          <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
+            <span>{t('Resistance:', 'مقاومة:')}</span>{' '}
+            <span dir="ltr" className="font-mono-num">{fmtNum(outlook.resistance)}</span>
+          </span>
+        )}
+      </div>
+      <p className="font-bold text-slate-600 dark:text-slate-300 leading-relaxed">{outlook.action_note}</p>
+    </div>
+  );
+}
+
+function RumorRadarList({
+  items,
+  t,
+}: {
+  items: NonNullable<DailyBriefing['rumor_radar']>;
+  t: (en: string, ar: string) => string;
+}) {
+  return (
+    <div className="space-y-2.5">
+      {items.map((item, idx) => {
+        const isOfficial = item.tag === 'official_disclosure';
+        return (
+          <div
+            key={idx}
+            className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5"
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-1.5">
+                <span
+                  className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${
+                    isOfficial
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                  }`}
+                >
+                  {isOfficial ? t('[Official Disclosure]', '[إفصاح رسمي]') : t('[Market Rumor]', '[شائعة سوق]')}
+                </span>
+                {item.ticker && (
+                  <span className="text-xs font-black font-mono-num text-blue-600 dark:text-blue-400" dir="ltr">
+                    {item.ticker}
+                  </span>
+                )}
+              </div>
+              {item.source_url && (
+                <a
+                  href={item.source_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-[10px] font-black text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  <span>{item.source_name || t('Source', 'المصدر')}</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
+            </div>
+            <h4 className="text-xs font-black text-slate-900 dark:text-white">{item.title}</h4>
+            <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed">{item.summary}</p>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -698,7 +1218,7 @@ function CollapsibleSection({
       <button
         type="button"
         onClick={onToggle}
-        className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-right hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition"
+        className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-start hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition"
       >
         <span className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
           {icon}

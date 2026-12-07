@@ -88,14 +88,16 @@ export default function App() {
         />
       </Layout>
 
-      {/* Floating Action Button (FAB) */}
-      <button 
-        onClick={() => setIsTradingDeskOpen(true)}
-        className={`fixed bottom-20 left-4 md:bottom-8 md:left-8 text-white rounded-2xl p-3.5 md:p-4 shadow-xl hover:-translate-y-0.5 transition-all z-40 flex items-center justify-center ${activeTab === 'الرئيسية' || activeTab === 'لوحة القيادة' ? 'bg-blue-600 hover:bg-blue-700 hover:shadow-blue-500/40' : activeTab === 'استراتيجيات التداول' ? 'bg-orange-600 hover:bg-orange-700 hover:shadow-orange-500/40' : 'bg-emerald-600 hover:bg-emerald-700 hover:shadow-emerald-500/40'}`}
-        title={activeTab === 'الرئيسية' || activeTab === 'لوحة القيادة' ? 'حاسبة المخاطر' : activeTab === 'استراتيجيات التداول' ? 'إضافة استراتيجية' : 'إضافة مركز/صفقة'}
-      >
-        <Target className="w-6 h-6 md:w-7 md:h-7" />
-      </button>
+      {/* Floating Action Button (FAB) — hidden inside Gazette & Brief to prevent overlap */}
+      {activeTab !== 'الجريدة والبريف' && (
+        <button 
+          onClick={() => setIsTradingDeskOpen(true)}
+          className={`fixed bottom-20 left-4 md:bottom-8 md:left-8 text-white rounded-2xl p-3.5 md:p-4 shadow-xl hover:-translate-y-0.5 transition-all z-40 flex items-center justify-center ${activeTab === 'الرئيسية' || activeTab === 'لوحة القيادة' ? 'bg-blue-600 hover:bg-blue-700 hover:shadow-blue-500/40' : activeTab === 'استراتيجيات التداول' ? 'bg-orange-600 hover:bg-orange-700 hover:shadow-orange-500/40' : 'bg-emerald-600 hover:bg-emerald-700 hover:shadow-emerald-500/40'}`}
+          title={activeTab === 'الرئيسية' || activeTab === 'لوحة القيادة' ? 'حاسبة المخاطر' : activeTab === 'استراتيجيات التداول' ? 'إضافة استراتيجية' : 'إضافة مركز/صفقة'}
+        >
+          <Target className="w-6 h-6 md:w-7 md:h-7" />
+        </button>
+      )}
 
       {/* Dynamic Modal based on activeTab */}
       {isTradingDeskOpen && (
@@ -118,14 +120,16 @@ export default function App() {
 
       {/* PWA Background Update Notification */}
       <ReloadPrompt />
-      <InstallAppBanner />
-      <button 
-        onClick={() => setIsNotesOpen(true)}
-        className="fixed bottom-40 left-4 md:bottom-28 md:left-8 z-40 p-3.5 md:p-4 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl shadow-xl hover:-translate-y-0.5 transition-all flex items-center justify-center"
-        title="ملاحظات وأفكار"
-      >
-        <Pin className="w-6 h-6" />
-      </button>
+      {activeTab !== 'الجريدة والبريف' && <InstallAppBanner />}
+      {activeTab !== 'الجريدة والبريف' && (
+        <button 
+          onClick={() => setIsNotesOpen(true)}
+          className="fixed bottom-40 left-4 md:bottom-28 md:left-8 z-40 p-3.5 md:p-4 bg-amber-500 hover:bg-amber-600 text-white rounded-2xl shadow-xl hover:-translate-y-0.5 transition-all flex items-center justify-center"
+          title="ملاحظات وأفكار"
+        >
+          <Pin className="w-6 h-6" />
+        </button>
+      )}
 
       <StickyNotesPanel isOpen={isNotesOpen} onClose={() => setIsNotesOpen(false)} />
     </>
