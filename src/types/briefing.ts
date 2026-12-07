@@ -53,6 +53,10 @@ export interface RumorRadarItem {
   title: string;
   ticker?: string;
   summary: string;
+  impact?: string;
+  implication?: string;
+  comment?: string;
+  status?: string;
   source_name?: string;
   source_url?: string;
 }
