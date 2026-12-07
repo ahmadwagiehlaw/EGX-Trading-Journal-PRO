@@ -606,10 +606,143 @@ export default function GazetteView() {
             </div>
           )}
 
-          {/* TAB 1 SPECIFIC: EVENING GAZETTE (Desktop-First Newspaper Grid) */}
+          {/* TAB 1 SPECIFIC: EVENING GAZETTE (Front-Page Newspaper Layout) */}
           {subTab === 'evening_gazette' && (
             <>
-              {/* Balanced 3-Column Stock Signal Strip */}
+              {/* Row 1 (Front-Page Lead): Rumor & Disclosures Radar + Domino Causal Chains */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                {/* 1. Disclosures & Rumor Radar */}
+                {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
+                  <CollapsibleSection
+                    title={t('Disclosures & Rumor Radar', 'رادار الإفصاحات والشائعات')}
+                    icon={<FileCheck2 className="w-4 h-4 text-emerald-500" />}
+                    isOpen={!!expandedSections.radar}
+                    onToggle={() => toggleSection('radar')}
+                  >
+                    <RumorRadarList items={activeBriefing.rumor_radar} t={t} />
+                  </CollapsibleSection>
+                )}
+
+                {/* 2. Cause & Effect Chains (Domino Effect) */}
+                {activeBriefing.domino_insights && activeBriefing.domino_insights.length > 0 && (
+                  <CollapsibleSection
+                    title={t('Cause & Effect Chains (Domino Effect)', 'سلاسل السبب والنتيجة (Domino Effect)')}
+                    icon={<Sparkles className="w-4 h-4 text-purple-500" />}
+                    isOpen={!!expandedSections.domino}
+                    onToggle={() => toggleSection('domino')}
+                  >
+                    <div className="space-y-2.5">
+                      {activeBriefing.domino_insights.map((d, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2 text-xs"
+                        >
+                          <div className="font-black text-slate-900 dark:text-white leading-relaxed">
+                            📰 {d.news}
+                          </div>
+                          <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-300 font-bold leading-relaxed">
+                            <ArrowLeft className={`w-3.5 h-3.5 text-indigo-500 shrink-0 mt-1 ${isEn ? 'rotate-180' : ''}`} />
+                            <span>{d.market_reaction}</span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {d.beneficiaries?.map((s) => (
+                              <span key={`b_${s}`} className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
+                                ▲ {t('Beneficiary:', 'مستفيد:')} {s}
+                              </span>
+                            ))}
+                            {d.harmed?.map((s) => (
+                              <span key={`h_${s}`} className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-black">
+                                ▼ {t('Harmed:', 'متضرر:')} {s}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </CollapsibleSection>
+                )}
+              </div>
+
+              {/* Row 2: Commodities & Macro + Gold Outlook */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                {/* 3. Commodities & Macro */}
+                {activeBriefing.commodities_and_macro && (
+                  <CollapsibleSection
+                    title={t('Reading Between the Lines (Commodities & Macro)', 'قراءة ما بين السطور (السلع والماكرو)')}
+                    icon={<Globe className="w-4 h-4 text-sky-500" />}
+                    isOpen={!!expandedSections.macro}
+                    onToggle={() => toggleSection('macro')}
+                  >
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                      {[
+                        { label: t('Aluminum (LME)', 'الألومنيوم (LME)'), q: activeBriefing.commodities_and_macro.lme_aluminum },
+                        { label: t('Urea', 'اليوريا'), q: activeBriefing.commodities_and_macro.urea },
+                        { label: t('Brent Crude', 'خام برنت'), q: activeBriefing.commodities_and_macro.brent },
+                        { label: t('Gold (XAUUSD)', 'الذهب (XAUUSD)'), q: activeBriefing.commodities_and_macro.gold_xauusd },
+                        { label: t('Gold 24K (EGP)', 'ذهب عيار 24 (ج.م)'), q: activeBriefing.commodities_and_macro.gold_egp_24k },
+                        activeBriefing.commodities_and_macro.usd_egp
+                          ? {
+                              label: t('USD / EGP', 'الدولار / الجنيه'),
+                              q: {
+                                price: activeBriefing.commodities_and_macro.usd_egp.rate,
+                                change_pct: activeBriefing.commodities_and_macro.usd_egp.change_pct,
+                                impact: activeBriefing.commodities_and_macro.usd_egp.note,
+                              },
+                            }
+                          : null,
+                      ]
+                        .filter((x): x is { label: string; q: NonNullable<typeof x>['q'] } => Boolean(x && x.q))
+                        .map((item) => (
+                          <div
+                            key={item.label}
+                            className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-3 space-y-1"
+                          >
+                            <span className="text-[10px] font-bold text-slate-500 block">{item.label}</span>
+                            <div className="flex items-baseline justify-between gap-1">
+                              <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
+                                {item.q!.price}
+                              </span>
+                              {item.q!.change_pct !== undefined && (
+                                <span
+                                  dir="ltr"
+                                  className={`text-[10px] font-black font-mono-num ${
+                                    item.q!.change_pct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  {fmtSignedNum(item.q!.change_pct, '%')}
+                                </span>
+                              )}
+                            </div>
+                            {item.q!.impact && (
+                              <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-snug">
+                                {item.q!.impact}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                    </div>
+                    {activeBriefing.commodities_and_macro.geopolitics && (
+                      <div className="mt-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
+                        🌐 <b>{t('Geopolitics:', 'الجيوسياسة:')}</b> {activeBriefing.commodities_and_macro.geopolitics}
+                      </div>
+                    )}
+                  </CollapsibleSection>
+                )}
+
+                {/* 4. Gold Outlook */}
+                {activeBriefing.gold_outlook && (
+                  <CollapsibleSection
+                    title={t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}
+                    icon={<Coins className="w-4 h-4 text-amber-500" />}
+                    isOpen={!!expandedSections.gold}
+                    onToggle={() => toggleSection('gold')}
+                  >
+                    <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
+                  </CollapsibleSection>
+                )}
+              </div>
+
+              {/* Row 3 (Bottom): Balanced 3-Column Stock Signal Strip */}
               {activeBriefing.stock_cards && activeBriefing.stock_cards.length > 0 && (
                 <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-sm">
                   <h3 className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
@@ -691,140 +824,6 @@ export default function GazetteView() {
                   </div>
                 </div>
               )}
-
-              {/* Desktop 2-Column Analytical Newspaper Grid */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
-                <div className="space-y-4">
-                  {/* Commodities & Macro */}
-                  {activeBriefing.commodities_and_macro && (
-                    <CollapsibleSection
-                      title={t('Reading Between the Lines (Commodities & Macro)', 'قراءة ما بين السطور (السلع والماكرو)')}
-                      icon={<Globe className="w-4 h-4 text-sky-500" />}
-                      isOpen={!!expandedSections.macro}
-                      onToggle={() => toggleSection('macro')}
-                    >
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                        {[
-                          { label: t('Aluminum (LME)', 'الألومنيوم (LME)'), q: activeBriefing.commodities_and_macro.lme_aluminum },
-                          { label: t('Urea', 'اليوريا'), q: activeBriefing.commodities_and_macro.urea },
-                          { label: t('Brent Crude', 'خام برنت'), q: activeBriefing.commodities_and_macro.brent },
-                          { label: t('Gold (XAUUSD)', 'الذهب (XAUUSD)'), q: activeBriefing.commodities_and_macro.gold_xauusd },
-                          { label: t('Gold 24K (EGP)', 'ذهب عيار 24 (ج.م)'), q: activeBriefing.commodities_and_macro.gold_egp_24k },
-                          activeBriefing.commodities_and_macro.usd_egp
-                            ? {
-                                label: t('USD / EGP', 'الدولار / الجنيه'),
-                                q: {
-                                  price: activeBriefing.commodities_and_macro.usd_egp.rate,
-                                  change_pct: activeBriefing.commodities_and_macro.usd_egp.change_pct,
-                                  impact: activeBriefing.commodities_and_macro.usd_egp.note,
-                                },
-                              }
-                            : null,
-                        ]
-                          .filter((x): x is { label: string; q: NonNullable<typeof x>['q'] } => Boolean(x && x.q))
-                          .map((item) => (
-                            <div
-                              key={item.label}
-                              className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200/70 dark:border-slate-700/60 p-3 space-y-1"
-                            >
-                              <span className="text-[10px] font-bold text-slate-500 block">{item.label}</span>
-                              <div className="flex items-baseline justify-between gap-1">
-                                <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
-                                  {item.q!.price}
-                                </span>
-                                {item.q!.change_pct !== undefined && (
-                                  <span
-                                    dir="ltr"
-                                    className={`text-[10px] font-black font-mono-num ${
-                                      item.q!.change_pct >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                                    }`}
-                                  >
-                                    {fmtSignedNum(item.q!.change_pct, '%')}
-                                  </span>
-                                )}
-                              </div>
-                              {item.q!.impact && (
-                                <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400 leading-snug">
-                                  {item.q!.impact}
-                                </p>
-                              )}
-                            </div>
-                          ))}
-                      </div>
-                      {activeBriefing.commodities_and_macro.geopolitics && (
-                        <div className="mt-2.5 rounded-2xl bg-amber-500/10 border border-amber-500/25 p-3 text-xs font-bold text-amber-900 dark:text-amber-200 leading-relaxed">
-                          🌐 <b>{t('Geopolitics:', 'الجيوسياسة:')}</b> {activeBriefing.commodities_and_macro.geopolitics}
-                        </div>
-                      )}
-                    </CollapsibleSection>
-                  )}
-
-                  {/* Gold Outlook */}
-                  {activeBriefing.gold_outlook && (
-                    <CollapsibleSection
-                      title={t('Gold Outlook', 'رؤية الذهب (Gold Outlook)')}
-                      icon={<Coins className="w-4 h-4 text-amber-500" />}
-                      isOpen={!!expandedSections.gold}
-                      onToggle={() => toggleSection('gold')}
-                    >
-                      <GoldOutlookBody outlook={activeBriefing.gold_outlook} t={t} />
-                    </CollapsibleSection>
-                  )}
-                </div>
-
-                <div className="space-y-4">
-                  {/* Domino Causal Insights */}
-                  {activeBriefing.domino_insights && activeBriefing.domino_insights.length > 0 && (
-                    <CollapsibleSection
-                      title={t('Cause & Effect Chains (Domino Effect)', 'سلاسل السبب والنتيجة (Domino Effect)')}
-                      icon={<Sparkles className="w-4 h-4 text-purple-500" />}
-                      isOpen={!!expandedSections.domino}
-                      onToggle={() => toggleSection('domino')}
-                    >
-                      <div className="space-y-2.5">
-                        {activeBriefing.domino_insights.map((d, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2 text-xs"
-                          >
-                            <div className="font-black text-slate-900 dark:text-white leading-relaxed">
-                              📰 {d.news}
-                            </div>
-                            <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-300 font-bold leading-relaxed">
-                              <ArrowLeft className={`w-3.5 h-3.5 text-indigo-500 shrink-0 mt-1 ${isEn ? 'rotate-180' : ''}`} />
-                              <span>{d.market_reaction}</span>
-                            </div>
-                            <div className="flex flex-wrap gap-1.5 pt-1">
-                              {d.beneficiaries?.map((s) => (
-                                <span key={`b_${s}`} className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
-                                  ▲ {t('Beneficiary:', 'مستفيد:')} {s}
-                                </span>
-                              ))}
-                              {d.harmed?.map((s) => (
-                                <span key={`h_${s}`} className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-black">
-                                  ▼ {t('Harmed:', 'متضرر:')} {s}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </CollapsibleSection>
-                  )}
-
-                  {/* Rumor Radar */}
-                  {activeBriefing.rumor_radar && activeBriefing.rumor_radar.length > 0 && (
-                    <CollapsibleSection
-                      title={t('Disclosures & Rumor Radar', 'رادار الإفصاحات والشائعات')}
-                      icon={<FileCheck2 className="w-4 h-4 text-emerald-500" />}
-                      isOpen={!!expandedSections.radar}
-                      onToggle={() => toggleSection('radar')}
-                    >
-                      <RumorRadarList items={activeBriefing.rumor_radar} t={t} />
-                    </CollapsibleSection>
-                  )}
-                </div>
-              </div>
             </>
           )}
 
