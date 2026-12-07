@@ -106,8 +106,8 @@ export const api = onRequest(
       return;
     }
 
-    const expectedKey = AGENT_API_KEY.value() || process.env.AGENT_API_KEY || '';
-    const providedKey = String(req.headers['x-api-key'] || '');
+    const expectedKey = (AGENT_API_KEY.value() || process.env.AGENT_API_KEY || '').trim();
+    const providedKey = String(req.headers['x-api-key'] || '').trim();
 
     if (!expectedKey || !providedKey || !timingSafeMatch(providedKey, expectedKey)) {
       res.status(401).json({ error: 'Unauthorized: invalid or missing x-api-key' });
