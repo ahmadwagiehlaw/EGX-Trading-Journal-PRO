@@ -4,13 +4,16 @@ import App from './App.tsx';
 import './index.css';
 import { TradeProvider } from './context/TradeContext.tsx';
 import { ThemeProvider } from './context/ThemeContext.tsx';
+import { LanguageProvider } from './context/LanguageContext.tsx';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ThemeProvider>
-      <TradeProvider>
-        <App />
-      </TradeProvider>
-    </ThemeProvider>
+    <LanguageProvider>
+      <ThemeProvider>
+        <TradeProvider>
+          <App />
+        </TradeProvider>
+      </ThemeProvider>
+    </LanguageProvider>
   </StrictMode>,
 );

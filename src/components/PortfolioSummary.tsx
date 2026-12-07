@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useTrades } from '../context/TradeContext';
+import { useLang } from '../context/LanguageContext';
 import { computePositionMetrics } from '../utils/calculations';
 import { getStockBySymbol } from '../data/egxStocks';
 import { 
@@ -42,6 +43,7 @@ export default function PortfolioSummary({ onSelectTrade }: { onSelectTrade?: (i
     lostPositionsCount 
   } = useTrades();
 
+  const { dir, t } = useLang();
   const [allocTab, setAllocTab] = useState<'stocks' | 'sectors' | 'strategy'>('stocks');
   const [hoveredAlloc, setHoveredAlloc] = useState<{ name: string; val: number; pct: number } | null>(null);
   const [isCollapsed, setIsCollapsed] = useState(() => {
@@ -169,7 +171,7 @@ export default function PortfolioSummary({ onSelectTrade }: { onSelectTrade?: (i
   const textColors = ['text-indigo-400', 'text-blue-400', 'text-amber-400', 'text-rose-400', 'text-purple-400', 'text-emerald-400', 'text-cyan-400', 'text-fuchsia-400'];
 
   return (
-    <div className="w-full bg-slate-900/95 text-white rounded-3xl shadow-2xl border border-slate-800/80 overflow-hidden backdrop-blur-md transition-all duration-300 font-['Cairo']" dir="rtl">
+    <div className="w-full bg-slate-900/95 text-white rounded-3xl shadow-2xl border border-slate-800/80 overflow-hidden backdrop-blur-md transition-all duration-300 font-['Cairo']" dir={dir}>
       
       {/* Top Bar Header */}
       <div className="px-5 py-3 flex items-center justify-between border-b border-slate-800/70 bg-slate-900/60">
@@ -178,14 +180,14 @@ export default function PortfolioSummary({ onSelectTrade }: { onSelectTrade?: (i
             <Activity className="w-4 h-4" />
           </div>
           <h3 className="text-sm font-black tracking-tight text-slate-100 flex items-center gap-2">
-            لوحة الأداء المالي والنبض اللحظي للمحفظة
+            {t('Portfolio Performance & Live Pulse', 'لوحة الأداء المالي والنبض اللحظي للمحفظة')}
           </h3>
           <div className="hidden sm:flex items-center gap-2 text-xs font-bold text-slate-400 bg-slate-800/70 px-3 py-0.5 rounded-full border border-slate-700/50">
-            <span className="text-blue-400 font-black">{stats.openCount} مراكز</span>
+            <span className="text-blue-400 font-black">{stats.openCount} {t('Open', 'مراكز')}</span>
             <span className="text-slate-600">•</span>
-            <span className="text-emerald-400 font-black">{wonPositionsCount} رابحة</span>
+            <span className="text-emerald-400 font-black">{wonPositionsCount} {t('Wins', 'رابحة')}</span>
             <span className="text-slate-600">-</span>
-            <span className="text-rose-400 font-black">{lostPositionsCount} خاسرة</span>
+            <span className="text-rose-400 font-black">{lostPositionsCount} {t('Losses', 'خاسرة')}</span>
           </div>
         </div>
 

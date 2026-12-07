@@ -12,20 +12,22 @@ import { SettingsModal } from './SettingsModal';
 import { SmartAdvisorModal } from './SmartAdvisorModal';
 import { Card, cx } from './ui';
 import type { VaultCashflow } from './types';
+import { useLang } from '../../context/LanguageContext';
 
 type Tab = 'overview' | 'calendar' | 'portfolios' | 'flows' | 'profits';
 type Lens = 'total' | 'mine' | 'partner';
 
-const TABS: { v: Tab; label: string; icon: React.ReactNode }[] = [
-  { v: 'overview', label: 'نظرة عامة', icon: <LineChart className="w-4 h-4" /> },
-  { v: 'calendar', label: 'التقويم', icon: <CalendarDays className="w-4 h-4" /> },
-  { v: 'portfolios', label: 'المحافظ والأصول', icon: <Layers className="w-4 h-4" /> },
-  { v: 'flows', label: 'الحركات والسجل', icon: <ScrollText className="w-4 h-4" /> },
-  { v: 'profits', label: 'الأرباح', icon: <PiggyBank className="w-4 h-4" /> },
+const TABS: { v: Tab; en: string; ar: string; icon: React.ReactNode }[] = [
+  { v: 'overview', en: 'Overview', ar: 'نظرة عامة', icon: <LineChart className="w-4 h-4" /> },
+  { v: 'calendar', en: 'Calendar', ar: 'التقويم', icon: <CalendarDays className="w-4 h-4" /> },
+  { v: 'portfolios', en: 'Portfolios & Assets', ar: 'المحافظ والأصول', icon: <Layers className="w-4 h-4" /> },
+  { v: 'flows', en: 'Flows & Ledger', ar: 'الحركات والسجل', icon: <ScrollText className="w-4 h-4" /> },
+  { v: 'profits', en: 'Profits', ar: 'الأرباح', icon: <PiggyBank className="w-4 h-4" /> },
 ];
 
 function VaultInner() {
   const { settings, snapshots, cashflows, months, loading } = useVault();
+  const { dir, t } = useLang();
   const [tab, setTab] = useState<Tab>('overview');
   const [scope, setScope] = useState<string>('all');
   const [lens, setLens] = useState<Lens>('total');
@@ -62,13 +64,13 @@ function VaultInner() {
   const stats = useMemo(() => computeStats(pts), [pts]);
   const baseStats = useMemo(() => computeStats(fullBase), [fullBase]);
 
-  const lensLabel = effLens === 'total' ? 'إجمالي' : effLens === 'mine' ? 'حصتي' : `حصة ${settings.partner.name}`;
+  const lensLabel = effLens === 'total' ? t('Total', 'إجمالي') : effLens === 'mine' ? t('My Share', 'حصتي') : t(`${settings.partner.name}'s Share`, `حصة ${settings.partner.name}`);
   const hasData = snapshots.length > 0 || cashflows.length > 0;
 
-  if (loading) return <div className="py-24 text-center text-sm font-bold text-slate-400">جاري تحميل الخزنة...</div>;
+  if (loading) return <div className="py-24 text-center text-sm font-bold text-slate-400">{t('Loading Treasury Vault...', 'جاري تحميل الخزنة...')}</div>;
 
   return (
-    <div dir="rtl" className="space-y-5 pb-24">
+    <div dir={dir} className="space-y-5 pb-24">
       {/* Header Top Bar */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
@@ -76,8 +78,8 @@ function VaultInner() {
             <Landmark className="w-5 h-5" />
           </div>
           <div>
-            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white leading-tight">الخزنة</h1>
-            <p className="text-[10px] sm:text-[11px] font-bold text-slate-400">المركز المالي</p>
+            <h1 className="text-lg sm:text-xl font-black text-slate-900 dark:text-white leading-tight">{t('Treasury Vault', 'الخزنة')}</h1>
+            <p className="text-[10px] sm:text-[11px] font-bold text-slate-400">{t('Financial Center', 'المركز المالي')}</p>
           </div>
         </div>
 
@@ -87,18 +89,18 @@ function VaultInner() {
             <button
               onClick={() => setAdvisorOpen(true)}
               className="flex items-center gap-1.5 rounded-xl bg-gradient-to-l from-indigo-600 via-purple-600 to-fuchsia-600 px-3 sm:px-3.5 py-2 sm:py-2.5 text-xs font-black text-white shadow-lg shadow-purple-500/25 hover:brightness-110 transition active:scale-95"
-              title="المستشار المالي الذكي وتقرير الأداء"
+              title={t('Smart Financial Advisor', 'المستشار المالي الذكي وتقرير الأداء')}
             >
               <Sparkles className="w-4 h-4 text-amber-300 shrink-0" />
-              <span>المستشار الذكي</span>
+              <span>{t('Smart Advisor', 'المستشار الذكي')}</span>
             </button>
           )}
           <div className="hidden sm:flex items-center gap-2">
-            <button onClick={() => setSnapOpen(true)} className="flex items-center gap-1.5 rounded-xl bg-gradient-to-l from-orange-500 to-amber-500 px-4 py-2.5 text-xs font-black text-white shadow-lg shadow-orange-500/25 hover:brightness-110 transition"><BarChart3 className="w-4 h-4" />تسجيل قيمة سوقية</button>
-            <button onClick={() => setFlowOpen('deposit')} className="flex items-center gap-1.5 rounded-xl bg-emerald-500/10 px-3.5 py-2.5 text-xs font-black text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition"><ArrowDownLeft className="w-4 h-4" />إيداع</button>
-            <button onClick={() => setFlowOpen('withdrawal')} className="flex items-center gap-1.5 rounded-xl bg-rose-500/10 px-3.5 py-2.5 text-xs font-black text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition"><ArrowUpRight className="w-4 h-4" />سحب</button>
+            <button onClick={() => setSnapOpen(true)} className="flex items-center gap-1.5 rounded-xl bg-gradient-to-l from-orange-500 to-amber-500 px-4 py-2.5 text-xs font-black text-white shadow-lg shadow-orange-500/25 hover:brightness-110 transition"><BarChart3 className="w-4 h-4" />{t('Log Market Value', 'تسجيل قيمة سوقية')}</button>
+            <button onClick={() => setFlowOpen('deposit')} className="flex items-center gap-1.5 rounded-xl bg-emerald-500/10 px-3.5 py-2.5 text-xs font-black text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition"><ArrowDownLeft className="w-4 h-4" />{t('Deposit', 'إيداع')}</button>
+            <button onClick={() => setFlowOpen('withdrawal')} className="flex items-center gap-1.5 rounded-xl bg-rose-500/10 px-3.5 py-2.5 text-xs font-black text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition"><ArrowUpRight className="w-4 h-4" />{t('Withdraw', 'سحب')}</button>
           </div>
-          <button onClick={() => setSetOpen(true)} title="إعدادات الخزنة" className="rounded-xl bg-slate-100 dark:bg-slate-800 p-2 sm:p-2.5 text-slate-500 hover:text-slate-900 dark:hover:text-white transition"><Settings2 className="w-4 h-4" /></button>
+          <button onClick={() => setSetOpen(true)} title={t('Vault Settings', 'إعدادات الخزنة')} className="rounded-xl bg-slate-100 dark:bg-slate-800 p-2 sm:p-2.5 text-slate-500 hover:text-slate-900 dark:hover:text-white transition"><Settings2 className="w-4 h-4" /></button>
         </div>
       </div>
 
@@ -109,21 +111,21 @@ function VaultInner() {
           className="flex items-center justify-center gap-1.5 rounded-xl bg-gradient-to-l from-orange-500 to-amber-500 py-2.5 px-2 text-xs font-black text-white shadow-md shadow-orange-500/20 hover:brightness-110 transition active:scale-95"
         >
           <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">قيمة سوقية</span>
+          <span className="truncate">{t('Market Value', 'قيمة سوقية')}</span>
         </button>
         <button
           onClick={() => setFlowOpen('deposit')}
           className="flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500/10 py-2.5 px-2 text-xs font-black text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 transition active:scale-95"
         >
           <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
-          <span>إيداع</span>
+          <span>{t('Deposit', 'إيداع')}</span>
         </button>
         <button
           onClick={() => setFlowOpen('withdrawal')}
           className="flex items-center justify-center gap-1.5 rounded-xl bg-rose-500/10 py-2.5 px-2 text-xs font-black text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition active:scale-95"
         >
           <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-          <span>سحب</span>
+          <span>{t('Withdraw', 'سحب')}</span>
         </button>
       </div>
 
@@ -139,7 +141,7 @@ function VaultInner() {
                 : 'border-slate-200 dark:border-slate-700 text-slate-500'
             )}
           >
-            الكل
+            {t('All', 'الكل')}
           </button>
           {active.map(p => (
             <button
@@ -168,7 +170,7 @@ function VaultInner() {
 
         {partnerOn && (
           <div className="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800/80 p-0.5 shrink-0 self-start sm:self-auto">
-            {([['total', 'الإجمالي'], ['mine', 'حصتي'], ['partner', settings.partner.name]] as const).map(([v, l]) => (
+            {([['total', t('Total', 'الإجمالي')], ['mine', t('My Share', 'حصتي')], ['partner', settings.partner.name]] as const).map(([v, l]) => (
               <button
                 key={v}
                 onClick={() => setLens(v)}
@@ -205,20 +207,20 @@ function VaultInner() {
       ) : (
         <>
           <nav className="flex gap-1 overflow-x-auto rounded-2xl bg-slate-100 dark:bg-slate-800/60 p-1 no-scrollbar">
-            {TABS.map(t => (
-              <button key={t.v} onClick={() => setTab(t.v)} className={cx('flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-black transition-all shrink-0', tab === t.v ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200')}>
-                {t.icon}{t.label}
+            {TABS.map(tb => (
+              <button key={tb.v} onClick={() => setTab(tb.v)} className={cx('flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-black transition-all shrink-0', tab === tb.v ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200')}>
+                {tb.icon}{t(tb.en, tb.ar)}
               </button>
             ))}
           </nav>
 
           {tab === 'overview' && (
             <div className="space-y-4">
-              <Hero pts={pts} stats={stats} scopeLabel={scopeP?.name ?? 'الكل'} lensLabel={lensLabel} scopeIds={scopeIds} factor={factor} />
+              <Hero pts={pts} stats={stats} scopeLabel={scopeP?.name ?? t('All', 'الكل')} lensLabel={lensLabel} scopeIds={scopeIds} factor={factor} />
               <MainChart pts={pts} accent={scopeP?.color ?? '#f97316'} dir={settings.chartDirection ?? 'rtl'} />
               <WealthGrowthDecomposition
                 stats={stats}
-                lensLabel={`${scopeP?.name ?? 'الكل'} · ${lensLabel}`}
+                lensLabel={`${scopeP?.name ?? t('All', 'الكل')} · ${lensLabel}`}
                 scopeIds={scopeIds}
                 factor={factor}
                 onFocusPortfolio={pid => setScope(pid)}
