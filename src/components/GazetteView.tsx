@@ -125,7 +125,8 @@ export default function GazetteView() {
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
-  const [gazetteSection, setGazetteSection] = useState<'radar' | 'domino' | 'macro' | 'signals'>('radar');
+  const [gazetteSection, setGazetteSection] = useState<'frontpage' | 'macro' | 'stocks'>('frontpage');
+  const [radarFilter, setRadarFilter] = useState<'all' | 'official_disclosure' | 'market_rumor'>('all');
   const [morningSection, setMorningSection] = useState<'plan' | 'news' | 'commodities'>('plan');
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [openCharts, setOpenCharts] = useState<Record<string, boolean>>({});
@@ -499,7 +500,16 @@ export default function GazetteView() {
         </div>
       ) : (
         <div className="space-y-4">
-          {/* 1. MARKET SUMMARY CARD (Both Tabs) */}
+          {/* 1. EXECUTIVE PLAN & SESSION RULES (Top of Page, Backward-Compatible) */}
+          {activeBriefing.executive_plan && (
+            <ExecutivePlanCard
+              plan={activeBriefing.executive_plan}
+              compact={subTab === 'evening_gazette'}
+              t={t}
+            />
+          )}
+
+          {/* 2. MARKET SUMMARY + SMART MONEY FLOWS CARD */}
           {activeBriefing.market_summary && (
             <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950 text-white p-4 sm:p-5 border border-slate-800 shadow-lg space-y-3.5">
               <div className="flex items-start justify-between gap-2">
@@ -603,36 +613,126 @@ export default function GazetteView() {
             </div>
           )}
 
-          {/* 1.5 EXECUTIVE PLAN & SESSION RULES (Above Sub-Tabs, Backward-Compatible) */}
-          {activeBriefing.executive_plan && (
-            <ExecutivePlanCard
-              plan={activeBriefing.executive_plan}
-              compact={subTab === 'evening_gazette'}
-              t={t}
-            />
-          )}
-
-          {/* TAB 1 SPECIFIC: EVENING GAZETTE (Clean Segmented Sub-Tabs) */}
+          {/* TAB 1 SPECIFIC: EVENING GAZETTE (3 Newspaper-Style Sub-Tabs) */}
           {subTab === 'evening_gazette' && (() => {
-            const radarCount = activeBriefing.rumor_radar?.length || 0;
-            const dominoCount = activeBriefing.domino_insights?.length || 0;
-            const signalsCount = activeBriefing.stock_cards?.length || 0;
+            const radarItems = activeBriefing.rumor_radar || [];
+            const dominoItems = activeBriefing.domino_insights || [];
+            const stockItems = activeBriefing.stock_cards || [];
+
+            const officialCount = radarItems.filter((r) => r.tag === 'official_disclosure').length;
+            const rumorCount = radarItems.filter((r) => r.tag !== 'official_disclosure').length;
+            const filteredRadar =
+              radarFilter === 'all'
+                ? radarItems
+                : radarItems.filter((r) =>
+                    radarFilter === 'official_disclosure'
+                      ? r.tag === 'official_disclosure'
+                      : r.tag !== 'official_disclosure'
+                  );
+
+            const holdingStocks = stockItems.filter((c) => resolvePortfolioStatus(c, holdingSymbols) === 'holding');
+            const watchlistStocks = stockItems.filter((c) => resolvePortfolioStatus(c, holdingSymbols) !== 'holding');
 
             const gazetteTabs: {
-              id: 'radar' | 'domino' | 'macro' | 'signals';
+              id: 'frontpage' | 'macro' | 'stocks';
               label: string;
               icon: React.ReactNode;
               count?: number;
             }[] = [
-              { id: 'radar', label: t('News & Disclosures', 'الأخبار والإفصاحات'), icon: <FileCheck2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />, count: radarCount },
-              { id: 'domino', label: t('Domino Chains', 'سلاسل الدومينو'), icon: <Sparkles className="w-3.5 h-3.5 text-purple-500 shrink-0" />, count: dominoCount },
-              { id: 'macro', label: t('Macro & Gold', 'السلع والذهب'), icon: <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" /> },
-              { id: 'signals', label: t('Stock Signals', 'إشارات الأسهم'), icon: <Radio className="w-3.5 h-3.5 text-amber-500 shrink-0" />, count: signalsCount },
+              {
+                id: 'frontpage',
+                label: t('Front Page: News & Domino', 'الصفحة الأولى: الأخبار والدومينو'),
+                icon: <Newspaper className="w-3.5 h-3.5 text-emerald-500 shrink-0" />,
+                count: radarItems.length + dominoItems.length,
+              },
+              {
+                id: 'macro',
+                label: t('Finance, Logistics & Commodities', 'المالية العامة، اللوجستيات، والسلع'),
+                icon: <Globe className="w-3.5 h-3.5 text-sky-500 shrink-0" />,
+              },
+              {
+                id: 'stocks',
+                label: t('Session Impact on My Stocks', 'أثر الجلسة على أسهمي'),
+                icon: <Radio className="w-3.5 h-3.5 text-amber-500 shrink-0" />,
+                count: stockItems.length,
+              },
             ];
+
+            const renderGazetteStockCard = (card: BriefingStockCard) => {
+              const meta = ACTION_META[card.action] || ACTION_META.watch;
+              const isOpen = !!expandedCards[`sig_${card.symbol}`];
+              const isChartOpen = !!openCharts[`sig_${card.symbol}`];
+              const chartUrl = card.tradingview_url || `https://www.tradingview.com/symbols/EGX-${card.symbol}/`;
+              return (
+                <div
+                  key={card.symbol}
+                  className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3.5 space-y-2.5 transition ${meta.border}`}
+                >
+                  <div
+                    onClick={() => toggleCard(`sig_${card.symbol}`, isOpen)}
+                    className="flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
+                        {card.symbol}
+                      </span>
+                      {card.current_price !== undefined && card.current_price > 0 && (
+                        <span className="text-xs font-black font-mono-num text-slate-600 dark:text-slate-300" dir="ltr">
+                          {fmtNum(card.current_price)}
+                        </span>
+                      )}
+                      {card.regime && (
+                        <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400 truncate">{card.regime}</span>
+                      )}
+                    </div>
+                    <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border shrink-0 ${meta.cls}`}>
+                      {t(meta.en, meta.ar)}
+                    </span>
+                  </div>
+
+                  <p
+                    onClick={() => toggleCard(`sig_${card.symbol}`, isOpen)}
+                    className={`text-[14px] font-medium text-slate-700 dark:text-slate-200 leading-[1.7] cursor-pointer ${
+                      isOpen ? '' : 'line-clamp-3'
+                    }`}
+                  >
+                    {card.thesis}
+                  </p>
+
+                  <PriceLadderBar card={card} t={t} compact />
+
+                  <div className="flex items-center justify-between gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      onClick={() => toggleChart(`sig_${card.symbol}`)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black border transition ${
+                        isChartOpen
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <LineChart className="w-3.5 h-3.5" />
+                      <span>{isChartOpen ? t('Hide Chart', 'إخفاء الشارت') : t('Chart 📈', '📈 عرض الشارت')}</span>
+                    </button>
+                    <a
+                      href={chartUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-black text-blue-600 dark:text-blue-400 hover:underline"
+                    >
+                      <span>TradingView</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </div>
+
+                  {isChartOpen && <OnDemandChart symbol={card.symbol} isEn={isEn} />}
+                </div>
+              );
+            };
 
             return (
               <div className="space-y-4">
-                {/* 4 Clean Sub-Tabs Bar */}
+                {/* 3 Clean Sub-Tabs Bar */}
                 <div className="flex items-center gap-1.5 overflow-x-auto rounded-2xl bg-white/95 dark:bg-slate-900/95 p-1.5 border border-slate-200/80 dark:border-slate-800 shadow-sm [&::-webkit-scrollbar]:hidden">
                   {gazetteTabs.map((tab) => {
                     const isActive = gazetteSection === tab.id;
@@ -666,64 +766,97 @@ export default function GazetteView() {
                   })}
                 </div>
 
-                {/* Sub-Tab 1: News & Disclosures Radar */}
-                {gazetteSection === 'radar' && (
-                  <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
-                    <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                      <FileCheck2 className="w-4 h-4 text-emerald-500" />
-                      <span>{t('Disclosures & Rumor Radar', 'رادار الإفصاحات والشائعات')}</span>
-                    </h3>
-                    {radarCount > 0 ? (
-                      <RumorRadarList items={activeBriefing.rumor_radar!} t={t} gridClassName="grid grid-cols-1 md:grid-cols-2 gap-3" />
-                    ) : (
-                      <p className="text-xs font-bold text-slate-400 py-6 text-center">{t('No disclosures or rumors in this issue.', 'لا توجد إفصاحات أو شائعات في هذا العدد.')}</p>
-                    )}
-                  </div>
-                )}
+                {/* Sub-Tab 1: Front Page — News & Disclosures Radar + Domino Chains */}
+                {gazetteSection === 'frontpage' && (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-start">
+                    {/* Left/Top: Rumor & Disclosures Radar with Quick Filters */}
+                    <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                          <FileCheck2 className="w-4 h-4 text-emerald-500" />
+                          <span>{t('News, Disclosures & Rumors', 'رادار الأخبار والإفصاحات والشائعات')}</span>
+                        </h3>
 
-                {/* Sub-Tab 2: Domino Causal Chains */}
-                {gazetteSection === 'domino' && (
-                  <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
-                    <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-purple-500" />
-                      <span>{t('Cause & Effect Chains (Domino Effect)', 'سلاسل السبب والنتيجة (Domino Effect)')}</span>
-                    </h3>
-                    {dominoCount > 0 ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {activeBriefing.domino_insights!.map((d, idx) => (
-                          <div
-                            key={idx}
-                            className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3.5 space-y-2 text-xs"
-                          >
-                            <div className="font-black text-slate-900 dark:text-white leading-relaxed">
-                              📰 {d.news}
-                            </div>
-                            <div className="flex items-start gap-1.5 text-slate-600 dark:text-slate-300 font-bold leading-relaxed">
-                              <ArrowLeft className={`w-3.5 h-3.5 text-indigo-500 shrink-0 mt-1 ${isEn ? 'rotate-180' : ''}`} />
-                              <span>{d.market_reaction}</span>
-                            </div>
-                            <div className="flex flex-wrap gap-1.5 pt-1">
-                              {d.beneficiaries?.map((s) => (
-                                <span key={`b_${s}`} className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-black">
-                                  ▲ {t('Beneficiary:', 'مستفيد:')} {s}
-                                </span>
-                              ))}
-                              {d.harmed?.map((s) => (
-                                <span key={`h_${s}`} className="px-2 py-0.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[10px] font-black">
-                                  ▼ {t('Harmed:', 'متضرر:')} {s}
-                                </span>
-                              ))}
-                            </div>
+                        {radarItems.length > 0 && (
+                          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
+                            {(
+                              [
+                                { id: 'all', label: t('All', 'الكل'), count: radarItems.length },
+                                { id: 'official_disclosure', label: t('Official', 'إفصاح رسمي'), count: officialCount },
+                                { id: 'market_rumor', label: t('Rumor', 'شائعة سوق'), count: rumorCount },
+                              ] as const
+                            ).map((flt) => (
+                              <button
+                                key={flt.id}
+                                type="button"
+                                onClick={() => setRadarFilter(flt.id)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-black transition ${
+                                  radarFilter === flt.id
+                                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-sm'
+                                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
+                                }`}
+                              >
+                                {flt.label} ({flt.count})
+                              </button>
+                            ))}
                           </div>
-                        ))}
+                        )}
                       </div>
-                    ) : (
-                      <p className="text-xs font-bold text-slate-400 py-6 text-center">{t('No domino insights in this issue.', 'لا توجد سلاسل دومينو في هذا العدد.')}</p>
-                    )}
+
+                      {filteredRadar.length > 0 ? (
+                        <RumorRadarList items={filteredRadar} t={t} comfortableReading />
+                      ) : (
+                        <p className="text-sm font-medium text-slate-400 py-6 text-center">
+                          {t('No disclosures or rumors match this filter.', 'لا توجد إفصاحات أو شائعات مطابقة لهذا الفلتر.')}
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Right/Bottom: Domino Causal Chains */}
+                    <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 sm:p-5 shadow-sm space-y-3.5">
+                      <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
+                        <Sparkles className="w-4 h-4 text-purple-500" />
+                        <span>{t('Reading Between the Lines — Domino', 'قراءة ما بين السطور — الدومينو')}</span>
+                      </h3>
+                      {dominoItems.length > 0 ? (
+                        <div className="space-y-3">
+                          {dominoItems.map((d, idx) => (
+                            <div
+                              key={idx}
+                              className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-4 space-y-2.5"
+                            >
+                              <div className="text-[15px] font-black text-slate-900 dark:text-white leading-[1.6]">
+                                📰 {d.news}
+                              </div>
+                              <div className="flex items-start gap-2 text-[14px] sm:text-[15px] text-slate-700 dark:text-slate-200 font-medium leading-[1.7]">
+                                <ArrowLeft className={`w-4 h-4 text-indigo-500 shrink-0 mt-1.5 ${isEn ? 'rotate-180' : ''}`} />
+                                <span>{d.market_reaction}</span>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5 pt-1">
+                                {d.beneficiaries?.map((s) => (
+                                  <span key={`b_${s}`} className="px-2.5 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-xs font-black">
+                                    ▲ {t('Beneficiary:', 'مستفيد:')} {s}
+                                  </span>
+                                ))}
+                                {d.harmed?.map((s) => (
+                                  <span key={`h_${s}`} className="px-2.5 py-0.5 rounded-lg bg-rose-500/15 text-rose-700 dark:text-rose-300 text-xs font-black">
+                                    ▼ {t('Harmed:', 'متضرر:')} {s}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-sm font-medium text-slate-400 py-6 text-center">
+                          {t('No domino insights in this issue.', 'لا توجد سلاسل دومينو في هذا العدد.')}
+                        </p>
+                      )}
+                    </div>
                   </div>
                 )}
 
-                {/* Sub-Tab 3: Commodities, Macro, Logistics & Gold */}
+                {/* Sub-Tab 2: Public Finance, Logistics & Commodities */}
                 {gazetteSection === 'macro' && (
                   <div className="space-y-4">
                     {activeBriefing.macro_and_logistics && (
@@ -735,7 +868,7 @@ export default function GazetteView() {
                         <div className="lg:col-span-2 rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 shadow-sm space-y-3">
                           <h3 className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center gap-2">
                             <Globe className="w-4 h-4 text-sky-500" />
-                            <span>{t('Reading Between the Lines (Commodities & Macro)', 'قراءة ما بين السطور (السلع والماكرو)')}</span>
+                            <span>{t('Commodities & Currencies', 'السلع والعملات والماكرو')}</span>
                           </h3>
                           <CommoditiesMacroGrid data={activeBriefing.commodities_and_macro} t={t} />
                         </div>
@@ -754,89 +887,39 @@ export default function GazetteView() {
                   </div>
                 )}
 
-                {/* Sub-Tab 4: Stock Signals */}
-                {gazetteSection === 'signals' && (
-                  <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-sm">
-                    <h3 className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-1.5">
-                      <Radio className="w-4 h-4 text-emerald-500" />
-                      {t('Signal Strip (Portfolio & Watchlist)', 'لوحة إشارات الأسهم (المحفظة والمراقبة)')}
-                    </h3>
-                    {signalsCount > 0 ? (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
-                        {activeBriefing.stock_cards!.map((card) => {
-                          const meta = ACTION_META[card.action] || ACTION_META.watch;
-                          const isOpen = !!expandedCards[`sig_${card.symbol}`];
-                          const isChartOpen = !!openCharts[`sig_${card.symbol}`];
-                          const chartUrl = card.tradingview_url || `https://www.tradingview.com/symbols/EGX-${card.symbol}/`;
-                          return (
-                            <div
-                              key={card.symbol}
-                              className={`rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-800/40 p-3 space-y-2 transition ${meta.border}`}
-                            >
-                              <div
-                                onClick={() => toggleCard(`sig_${card.symbol}`, isOpen)}
-                                className="flex items-center justify-between gap-2 cursor-pointer"
-                              >
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="text-sm font-black font-mono-num text-slate-900 dark:text-white" dir="ltr">
-                                    {card.symbol}
-                                  </span>
-                                  {card.current_price !== undefined && card.current_price > 0 && (
-                                    <span className="text-[11px] font-black font-mono-num text-slate-600 dark:text-slate-300" dir="ltr">
-                                      {fmtNum(card.current_price)}
-                                    </span>
-                                  )}
-                                  {card.regime && (
-                                    <span className="text-[10px] font-bold text-slate-500 truncate">{card.regime}</span>
-                                  )}
-                                </div>
-                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-lg border shrink-0 ${meta.cls}`}>
-                                  {t(meta.en, meta.ar)}
-                                </span>
-                              </div>
-
-                              <p
-                                onClick={() => toggleCard(`sig_${card.symbol}`, isOpen)}
-                                className={`text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed cursor-pointer ${
-                                  isOpen ? '' : 'line-clamp-2'
-                                }`}
-                              >
-                                {card.thesis}
-                              </p>
-
-                              <PriceLadderBar card={card} t={t} compact />
-
-                              <div className="flex items-center justify-between gap-2 pt-0.5">
-                                <button
-                                  type="button"
-                                  onClick={() => toggleChart(`sig_${card.symbol}`)}
-                                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-black border transition ${
-                                    isChartOpen
-                                      ? 'bg-indigo-600 text-white border-indigo-600'
-                                      : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
-                                  }`}
-                                >
-                                  <LineChart className="w-3 h-3" />
-                                  <span>{isChartOpen ? t('Hide Chart', 'إخفاء الشارت') : t('Chart 📈', '📈 عرض الشارت')}</span>
-                                </button>
-                                <a
-                                  href={chartUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 text-[10px] font-black text-blue-600 dark:text-blue-400 hover:underline"
-                                >
-                                  <span>TradingView</span>
-                                  <ExternalLink className="w-2.5 h-2.5" />
-                                </a>
-                              </div>
-
-                              {isChartOpen && <OnDemandChart symbol={card.symbol} isEn={isEn} />}
-                            </div>
-                          );
-                        })}
+                {/* Sub-Tab 3: Session Impact on My Stocks (Holding first, then Watchlist) */}
+                {gazetteSection === 'stocks' && (
+                  <div className="space-y-4">
+                    {stockItems.length === 0 ? (
+                      <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-6 text-center text-sm font-medium text-slate-400">
+                        {t('No stock signals in this issue.', 'لا توجد إشارات أسهم في هذا العدد.')}
                       </div>
                     ) : (
-                      <p className="text-xs font-bold text-slate-400 py-6 text-center">{t('No stock signals in this issue.', 'لا توجد إشارات أسهم في هذا العدد.')}</p>
+                      <>
+                        {holdingStocks.length > 0 && (
+                          <div className="rounded-3xl bg-white dark:bg-slate-900 border border-emerald-500/30 p-4 space-y-3 shadow-sm">
+                            <h3 className="text-xs font-black text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                              <Briefcase className="w-4 h-4" />
+                              <span>{t('My Open Holdings', 'أسهم المحفظة المفتوحة')} ({holdingStocks.length})</span>
+                            </h3>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+                              {holdingStocks.map(renderGazetteStockCard)}
+                            </div>
+                          </div>
+                        )}
+
+                        {watchlistStocks.length > 0 && (
+                          <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-4 space-y-3 shadow-sm">
+                            <h3 className="text-xs font-black text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                              <Eye className="w-4 h-4 text-blue-500" />
+                              <span>{t('Watchlist Radar', 'قائمة المراقبة')} ({watchlistStocks.length})</span>
+                            </h3>
+                            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+                              {watchlistStocks.map(renderGazetteStockCard)}
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
                   </div>
                 )}
@@ -1302,11 +1385,13 @@ function GoldOutlookBody({
 function RumorRadarList({
   items,
   t,
-  gridClassName = 'space-y-2.5',
+  gridClassName = 'space-y-3',
+  comfortableReading = false,
 }: {
   items: NonNullable<DailyBriefing['rumor_radar']>;
   t: (en: string, ar: string) => string;
   gridClassName?: string;
+  comfortableReading?: boolean;
 }) {
   return (
     <div className={gridClassName}>
@@ -1315,15 +1400,19 @@ function RumorRadarList({
         return (
           <div
             key={idx}
-            className="rounded-2xl border border-slate-200/80 dark:border-slate-700/70 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5"
+            className={`rounded-2xl border p-3.5 space-y-2 transition ${
+              isOfficial
+                ? 'border-sky-500/25 border-s-4 border-s-emerald-500 bg-sky-50/40 dark:bg-slate-800/60'
+                : 'border-amber-500/35 border-s-4 border-s-amber-500 bg-amber-50/50 dark:bg-amber-950/20'
+            }`}
           >
             <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-2">
                 <span
-                  className={`text-[10px] font-black px-2 py-0.5 rounded-lg border ${
+                  className={`text-[11px] font-black px-2.5 py-0.5 rounded-lg border ${
                     isOfficial
                       ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
-                      : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                      : 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-500/40'
                   }`}
                 >
                   {isOfficial ? t('[Official Disclosure]', '[إفصاح رسمي]') : t('[Market Rumor]', '[شائعة سوق]')}
@@ -1339,15 +1428,29 @@ function RumorRadarList({
                   href={item.source_url}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[10px] font-black text-blue-600 dark:text-blue-400 hover:underline"
+                  className="inline-flex items-center gap-1 text-[11px] font-black text-blue-600 dark:text-blue-400 hover:underline"
                 >
                   <span>{item.source_name || t('Source', 'المصدر')}</span>
                   <ExternalLink className="w-3 h-3" />
                 </a>
               )}
             </div>
-            <h4 className="text-xs font-black text-slate-900 dark:text-white">{item.title}</h4>
-            <p className="text-xs font-bold text-slate-600 dark:text-slate-300 leading-relaxed">{item.summary}</p>
+            <h4
+              className={`${
+                comfortableReading ? 'text-[15px] leading-[1.6]' : 'text-xs leading-snug'
+              } font-black text-slate-900 dark:text-white`}
+            >
+              {item.title}
+            </h4>
+            <p
+              className={`${
+                comfortableReading
+                  ? 'text-[14px] sm:text-[15px] font-medium leading-[1.7] text-slate-700 dark:text-slate-200'
+                  : 'text-xs font-bold leading-relaxed text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {item.summary}
+            </p>
           </div>
         );
       })}
