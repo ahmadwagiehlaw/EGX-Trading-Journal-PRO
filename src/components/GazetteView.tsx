@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, lazy, Suspense } from 'react';
+import { Component, useEffect, useMemo, useState, lazy, Suspense } from 'react';
+import type { ErrorInfo, ReactNode } from 'react';
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import {
   Newspaper,
@@ -73,12 +74,12 @@ type QuickFilter = 'all' | 'holding' | 'conditional_buy' | 'trim';
 
 function fmtSignedNum(v?: number, suffix = '') {
   if (v === undefined || v === null || !Number.isFinite(v)) return '—';
-  return `${v > 0 ? '+' : ''}${v.toLocaleString('en-US', { maximumFractionDigits: 2 })}${suffix}`;
+  return `${v > 0 ? '+' : ''}${(v ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}${suffix}`;
 }
 
 function fmtNum(v?: number) {
   if (v === undefined || v === null || !Number.isFinite(v)) return '—';
-  return v.toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return (v ?? 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
 }
 
 function fmtSharesWord(count: number, isEn: boolean): string {
@@ -124,7 +125,144 @@ function resolvePortfolioStatus(card: BriefingStockCard, holdingSet: Set<string>
   return holdingSet.has(card.symbol.toUpperCase()) ? 'holding' : 'watchlist';
 }
 
+function toNum(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, ''));
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function arr<T>(v: unknown): T[] {
+  return Array.isArray(v) ? (v.filter((x) => x !== null && x !== undefined) as T[]) : [];
+}
+
+function normalizeIndex(v: any) {
+  if (!v || typeof v !== 'object') return undefined;
+  return { ...v, value: toNum(v.value) ?? 0, change_pct: toNum(v.change_pct) ?? 0 };
+}
+
+function normalizeBriefing(raw: any): DailyBriefing {
+  const b = raw || {};
+  const ms = b.market_summary && typeof b.market_summary === 'object' ? b.market_summary : undefined;
+  const smf = b.smart_money_flows && typeof b.smart_money_flows === 'object' ? b.smart_money_flows : undefined;
+  const gold = b.gold_outlook && typeof b.gold_outlook === 'object' ? b.gold_outlook : undefined;
+  const plan = b.executive_plan && typeof b.executive_plan === 'object' ? b.executive_plan : undefined;
+  return {
+    ...b,
+    id: String(b.id ?? ''),
+    date: String(b.date ?? ''),
+    type: b.type === 'morning_brief' ? 'morning_brief' : 'evening_gazette',
+    market_summary: ms
+      ? {
+          ...ms,
+          headline: String(ms.headline ?? ''),
+          egx30: normalizeIndex(ms.egx30),
+          egx70: normalizeIndex(ms.egx70),
+          turnover_egp_m: toNum(ms.turnover_egp_m),
+        }
+      : undefined,
+    smart_money_flows: smf
+      ? {
+          ...smf,
+          summary: String(smf.summary ?? ''),
+          egyptians_inst_m: toNum(smf.egyptians_inst_m),
+          foreigners_inst_m: toNum(smf.foreigners_inst_m),
+          arabs_inst_m: toNum(smf.arabs_inst_m),
+          retail_m: toNum(smf.retail_m),
+        }
+      : undefined,
+    commodities_and_macro:
+      b.commodities_and_macro && typeof b.commodities_and_macro === 'object' ? b.commodities_and_macro : undefined,
+    macro_and_logistics:
+      b.macro_and_logistics && typeof b.macro_and_logistics === 'object' ? b.macro_and_logistics : undefined,
+    executive_plan: plan ? { ...plan, session_rules: arr<string>(plan.session_rules).map(String) } : undefined,
+    gold_outlook: gold
+      ? {
+          ...gold,
+          trend: String(gold.trend ?? ''),
+          action_note: String(gold.action_note ?? ''),
+          support: toNum(gold.support),
+          resistance: toNum(gold.resistance),
+        }
+      : undefined,
+    domino_insights: arr<any>(b.domino_insights).map((d) => ({
+      ...d,
+      news: String(d.news ?? ''),
+      market_reaction: String(d.market_reaction ?? ''),
+      beneficiaries: arr<string>(d.beneficiaries).map(String),
+      harmed: arr<string>(d.harmed).map(String),
+    })),
+    rumor_radar: arr<any>(b.rumor_radar).map((r) => ({
+      ...r,
+      tag: r.tag === 'official_disclosure' ? 'official_disclosure' : 'market_rumor',
+      title: String(r.title ?? ''),
+      summary: String(r.summary ?? ''),
+    })),
+    stock_cards: arr<any>(b.stock_cards)
+      .filter((c) => c.symbol)
+      .map((c) => ({
+        ...c,
+        symbol: String(c.symbol).toUpperCase(),
+        action: (['conditional_buy', 'watch', 'trim', 'avoid', 'hold'].includes(c.action) ? c.action : 'watch') as StockAction,
+        thesis: String(c.thesis ?? ''),
+        entry_zone: c.entry_zone !== undefined && c.entry_zone !== null ? String(c.entry_zone) : undefined,
+        current_price: toNum(c.current_price),
+        rsi: toNum(c.rsi),
+        rvol: toNum(c.rvol),
+        ema21: toNum(c.ema21),
+        ema55: toNum(c.ema55),
+        atr: toNum(c.atr),
+        shakeout_level: toNum(c.shakeout_level),
+        stop: toNum(c.stop),
+        target1: toNum(c.target1),
+        target2: toNum(c.target2),
+        max_shares_1pct_25pct: toNum(c.max_shares_1pct_25pct),
+        catalysts: arr<string>(c.catalysts).map(String),
+      })),
+  } as DailyBriefing;
+}
+
+class GazetteErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error('GazetteView render error:', error, info);
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div dir="rtl" className="max-w-xl mx-auto mt-6 rounded-3xl border border-rose-500/30 bg-white dark:bg-slate-900 p-6 text-center space-y-3 shadow-sm">
+          <ShieldAlert className="w-8 h-8 text-rose-500 mx-auto" />
+          <h3 className="text-sm font-black text-slate-900 dark:text-white">
+            تعذّر عرض هذا التقرير / This report could not be displayed
+          </h3>
+          <p className="text-xs font-bold text-slate-500 dark:text-slate-400" dir="ltr">
+            {this.state.error.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => this.setState({ error: null })}
+            className="px-4 py-2 rounded-xl bg-slate-900 dark:bg-indigo-600 text-white text-xs font-black"
+          >
+            إعادة المحاولة / Retry
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function GazetteView() {
+  return (
+    <GazetteErrorBoundary>
+      <GazetteViewInner />
+    </GazetteErrorBoundary>
+  );
+}
+
+function GazetteViewInner() {
   const { activeCapital, defaultRisk, positions, commissionRate } = useTrades();
   const { dir, t, isEn } = useLang();
   const [subTab, setSubTab] = useState<BriefingType>(() => {
@@ -155,7 +293,7 @@ export default function GazetteView() {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const rows = snap.docs.map((d) => ({ id: d.id, ...d.data() } as DailyBriefing));
+        const rows = snap.docs.map((d) => normalizeBriefing({ id: d.id, ...d.data() }));
         setBriefings(rows);
         setLoading(false);
       },
@@ -516,7 +654,7 @@ export default function GazetteView() {
                     <div className="rounded-2xl bg-white/[0.06] border border-white/10 p-2.5 text-center">
                       <span className="text-[10px] font-bold text-slate-400 block">EGX30</span>
                       <span className="text-sm sm:text-base font-black font-mono-num block mt-0.5" dir="ltr">
-                        {activeBriefing.market_summary.egx30.value.toLocaleString('en-US')}
+                        {(Number(activeBriefing.market_summary.egx30.value) || 0).toLocaleString('en-US')}
                       </span>
                       <span
                         dir="ltr"
@@ -532,7 +670,7 @@ export default function GazetteView() {
                     <div className="rounded-2xl bg-white/[0.06] border border-white/10 p-2.5 text-center">
                       <span className="text-[10px] font-bold text-slate-400 block">EGX70</span>
                       <span className="text-sm sm:text-base font-black font-mono-num block mt-0.5" dir="ltr">
-                        {activeBriefing.market_summary.egx70.value.toLocaleString('en-US')}
+                        {(Number(activeBriefing.market_summary.egx70.value) || 0).toLocaleString('en-US')}
                       </span>
                       <span
                         dir="ltr"
@@ -1218,7 +1356,7 @@ function QuickMetricsRow({
         </span>
         {maxShares !== null ? (
           <span className="text-xs font-black text-amber-800 dark:text-amber-200">
-            <span dir="ltr" className="font-mono-num">{maxShares.toLocaleString('en-US')}</span>{' '}
+            <span dir="ltr" className="font-mono-num">{(maxShares ?? 0).toLocaleString('en-US')}</span>{' '}
             <span>{fmtSharesWord(maxShares, isEn)}</span>
           </span>
         ) : (
