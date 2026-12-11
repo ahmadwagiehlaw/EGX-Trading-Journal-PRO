@@ -3,6 +3,8 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -54,29 +56,54 @@ def detect_mode():
         return "intraday_alert"
     return "evening_gazette"
 
-def pick_gemini_model():
+def get_flash_models():
     models_data = http_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}")
     candidates = [
         m["name"] for m in models_data.get("models", [])
         if "generateContent" in m.get("supportedGenerationMethods", [])
         and "flash" in m["name"].lower()
-        and "tts" not in m["name"].lower()
-        and "image" not in m["name"].lower()
-        and "audio" not in m["name"].lower()
+        and not any(x in m["name"].lower() for x in ["tts", "image", "audio", "live", "thinking"])
     ]
-    for pref in ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.0-flash"]:
+    ordered = []
+    for pref in ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash"]:
         for c in candidates:
-            if pref in c:
-                return c
-    if candidates:
-        return candidates[0]
-    return "models/gemini-3.5-flash"
+            if pref in c and c not in ordered:
+                ordered.append(c)
+    for c in candidates:
+        if c not in ordered:
+            ordered.append(c)
+    return ordered or ["models/gemini-3.5-flash"]
 
 def extract_json(raw_text):
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.MULTILINE)
     start = cleaned.find("{")
     end = cleaned.rfind("}")
     return json.loads(cleaned[start : end + 1])
+
+def call_gemini_with_fallback(prompt):
+    models = get_flash_models()
+    last_err = None
+    for model_name in models:
+        for use_search in [True, False]:
+            try:
+                print(f"Trying {model_name} (search={use_search})...")
+                body = {"contents": [{"parts": [{"text": prompt}]}]}
+                if use_search:
+                    body["tools"] = [{"google_search": {}}]
+                gem_res = http_json(
+                    f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_KEY}",
+                    method="POST",
+                    headers={"Content-Type": "application/json"},
+                    body=body,
+                )
+                return "".join(p.get("text", "") for p in gem_res["candidates"][0]["content"]["parts"])
+            except urllib.error.HTTPError as e:
+                print(f"Model {model_name} (search={use_search}) failed: HTTP {e.code}")
+                last_err = e
+                time.sleep(2)
+                if e.code in (404, 429):
+                    break
+    raise RuntimeError(f"All Gemini models failed: {last_err}")
 
 def main():
     portfolio = http_json(PORTFOLIO_URL, headers={"x-api-key": API_KEY, "User-Agent": UA})
@@ -116,41 +143,9 @@ def main():
         print("Intraday check complete. Alerts:", len(alerts))
         return
 
-    model_name = pick_gemini_model()
-    print("Using Gemini model:", model_name)
-
     prompt = f"""
 أنت محلل البورصة المصرية المحترف. التاريخ بتوقيت القاهرة: {cairo_date}. نوع النشرة: {mode}.
 بيانات المحفظة الحية: {json.dumps(portfolio, ensure_ascii=False)}
 المؤشرات الكمية المحسوبة: {json.dumps(quant, ensure_ascii=False)}
 
-ابحث في الويب عن أحدث بيانات إغلاق أو افتتاح EGX30 وEGX70، تدفقات المؤسسات والأجانب، أخبار شركات المحفظة والمراقبة، الفيدرالي، الذهب XAUUSD وعيار 24، الدولار/الجنيه، LME الألومنيوم، اليوريا، برنت، وقناة السويس.
-أعدّ كائن JSON صالح 100% فقط (بدون أي نص خارج JSON) يطابق الحقول التالية:
-date, type, executive_plan (market_stance, top_priority, session_rules), market_summary (egx30, egx70, turnover_egp_m, sentiment, headline), smart_money_flows, macro_and_logistics, commodities_and_macro, domino_insights, rumor_radar (7-10 عناصر بروابط مباشرة), stock_cards (المراكز المفتوحة holding أولاً ثم watchlist، مع thesis <= 12 كلمة وحساب max_shares_1pct_25pct بدقة), gold_outlook, audit_note.
-"""
-    gem_res = http_json(
-        f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_KEY}",
-        method="POST",
-        headers={"Content-Type": "application/json"},
-        body={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "tools": [{"google_search": {}}],
-        },
-    )
-    raw_text = "".join(p.get("text", "") for p in gem_res["candidates"][0]["content"]["parts"])
-    briefing_json = extract_json(raw_text)
-    briefing_json["date"] = cairo_date
-    briefing_json["type"] = mode
-
-    res = http_json(
-        BRIEFING_URL,
-        method="POST",
-        headers={"Content-Type": "application/json", "x-api-key": API_KEY, "User-Agent": UA},
-        body=briefing_json,
-    )
-    priority = briefing_json.get("executive_plan", {}).get("top_priority", "")
-    notify(f"تم نشر {mode} ({cairo_date}) على التطبيق:\n{priority}")
-    print("Published:", res)
-
-if __name__ == "__main__":
-    main()
+ابحث في الويب عن أحدث بيانات إغلاق أو افتتاح EGX30 وEGX70، تدفقات المؤسسات والأ
