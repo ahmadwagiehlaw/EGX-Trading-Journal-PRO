@@ -4,30 +4,38 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "morning_brief | evening_gazette | intraday_alert"
+        description: "Mode"
         required: true
         default: "evening_gazette"
+        type: choice
+        options:
+          - morning_brief
+          - evening_gazette
+          - intraday_alert
   schedule:
-    # 9:20 AM Cairo (07:20 UTC) Sun-Thu -> Morning Brief
     - cron: "20 7 * * 0-4"
-    # 9:00 PM Cairo (19:00 UTC) Sun-Thu & Sat -> Evening Gazette
     - cron: "0 19 * * 0-4,6"
-    # Every 30 mins 10:00-14:30 Cairo (08:00-12:30 UTC) Sun-Thu -> Intraday Alerts
     - cron: "0,30 8-12 * * 0-4"
 
 jobs:
   run-agent:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - name: Run EGX Autonomous Agent
         env:
           JOURNAL_API_KEY: ${{ secrets.JOURNAL_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WHATSAPP_PHONE: ${{ secrets.WHATSAPP_PHONE }}
+          WHATSAPP_APIKEY: ${{ secrets.WHATSAPP_APIKEY }}
           FORCE_MODE: ${{ github.event.inputs.mode }}
-          run: python3 agent/egx_agent.py
+        run: python3 agent/egx_agent.py
