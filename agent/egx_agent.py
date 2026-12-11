@@ -39,7 +39,7 @@ def get_flash_models():
 
 def call_gemini(prompt):
     last_err = None
-    for m in get_flash_models():
+    for m in get_flash_models()[:4]:
         for search in [True, False]:
             try:
                 print(f"Trying {m} (search={search})...")
@@ -49,10 +49,11 @@ def call_gemini(prompt):
                 res = http_json(f"https://generativelanguage.googleapis.com/v1beta/{m}:generateContent?key={GEMINI_KEY}", "POST", {"Content-Type": "application/json"}, body)
                 return "".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"])
             except urllib.error.HTTPError as e:
-                print(f"{m} failed: HTTP {e.code}")
+                err_msg = e.read().decode("utf-8", errors="ignore")
+                print(f"{m} (search={search}) HTTP {e.code}: {err_msg[:300]}")
                 last_err = e
                 time.sleep(2)
-                if e.code in (404, 429):
+                if e.code == 404:
                     break
     raise RuntimeError(f"All Gemini models failed: {last_err}")
 
