@@ -1,96 +1,134 @@
-import datetime, json, os, urllib.request
+import datetime
+import json
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from egx_quant_metrics import analyze_ticker, fetch_ohlcv
 
 PORTFOLIO_URL = "https://traingjournal.web.app/api/agent/portfolio"
 BRIEFING_URL = "https://traingjournal.web.app/api/agent/briefing"
 API_KEY = os.environ["JOURNAL_API_KEY"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
-TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
-TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "")
+TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+WA_PHONE = os.environ.get("WHATSAPP_PHONE", "").strip()
+WA_KEY = os.environ.get("WHATSAPP_APIKEY", "").strip()
 UA = "Mozilla/5.0 (compatible; EGX-Autonomous-Agent/1.0)"
 
 def http_json(url, method="GET", headers=None, body=None):
-    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body else None
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with urllib.request.urlopen(req, timeout=45) as r:
         return json.loads(r.read().decode("utf-8"))
 
-def send_telegram(text):
-    if not (TG_TOKEN and TG_CHAT):
-        return
-    http_json(
-        f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-        method="POST",
-        headers={"Content-Type": "application/json"},
-        body={"chat_id": TG_CHAT, "text": text, "parse_mode": "Markdown"},
-    )
+def notify(text):
+    if TG_TOKEN and TG_CHAT:
+        try:
+            http_json(
+                f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
+                method="POST",
+                headers={"Content-Type": "application/json"},
+                body={"chat_id": TG_CHAT, "text": text},
+            )
+        except Exception as e:
+            print("Telegram error:", e)
+    if WA_PHONE and WA_KEY:
+        try:
+            q = urllib.parse.urlencode({"phone": WA_PHONE, "text": text, "apikey": WA_KEY})
+            urllib.request.urlopen(f"https://api.callmebot.com/whatsapp.php?{q}", timeout=20).read()
+        except Exception as e:
+            print("WhatsApp error:", e)
 
 def detect_mode():
     forced = os.environ.get("FORCE_MODE", "").strip()
     if forced:
         return forced
     cairo_now = datetime.datetime.utcnow() + datetime.timedelta(hours=2)
-    h = cairo_now.hour
-    if 8 <= h <= 9:
+    if 8 <= cairo_now.hour <= 9:
         return "morning_brief"
-    if 10 <= h <= 14:
+    if 10 <= cairo_now.hour <= 14:
         return "intraday_alert"
     return "evening_gazette"
 
-# 1) جلب المحفظة الحية من تطبيقك
-portfolio = http_json(PORTFOLIO_URL, headers={"x-api-key": API_KEY, "User-Agent": UA})
-tickers = [p["symbol"] for p in portfolio["active_positions"]] + [w["symbol"] for w in portfolio["watchlist"]]
+def extract_json(raw_text):
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.MULTILINE)
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    return json.loads(cleaned[start : end + 1])
 
-# 2) استخراج الأسعار وRSI/EMA (مختصر - يستخدم نفس دالة Yahoo Finance في egx_quant_metrics.py)
-from egx_quant_metrics import analyze_ticker
-quant = [analyze_ticker(t, 0.0) for t in tickers]
+def main():
+    portfolio = http_json(PORTFOLIO_URL, headers={"x-api-key": API_KEY, "User-Agent": UA})
+    holdings = [p["symbol"] for p in portfolio.get("active_positions", [])]
+    watchlist = [w["symbol"] for w in portfolio.get("watchlist", [])]
+    tickers = list(dict.fromkeys(holdings + watchlist))
 
-mode = detect_mode()
-cairo_date = (datetime.datetime.utcnow() + datetime.timedelta(hours=2)).strftime("%Y-%m-%d")
+    bench_ret_20 = 0.0
+    try:
+        egx_bars = fetch_ohlcv("%5ECASE30")
+        if len(egx_bars) >= 21:
+            c = [b["c"] for b in egx_bars]
+            bench_ret_20 = ((c[-1] - c[-21]) / c[-21]) * 100.0
+    except Exception:
+        pass
 
-# 3) وضع التنبيه اللحظي أثناء الجلسة
-if mode == "intraday_alert":
-    alerts = []
-    for s in quant:
-        if "error" in s:
-            continue
-        sym, px, rsi, e21 = s["symbol"], s["current_price"], s["rsi"], s["ema21"]
-        if sym == "EGAL" and px >= 300:
-            alerts.append(f"🔔 *EGAL* وصل `{px}` — منطقة التخفيف (700-900 سهم)!")
-        elif sym == "EFID" and px >= 21.40 and s["rvol"] >= 1.2:
-            alerts.append(f"🚀 *EFID* اختراق `{px}` بسيولة `RVOL {s['rvol']}x`")
-        elif rsi < 30:
-            alerts.append(f"⚠️ *{sym}* تشبع بيعي حاد `RSI {rsi}` عند `{px}`")
-    if alerts:
-        send_telegram("📊 *تنبيه جلسة EGX:*\n" + "\n".join(alerts))
-    raise SystemExit(0)
+    quant = [analyze_ticker(t, bench_ret_20) for t in tickers]
+    mode = detect_mode()
+    cairo_now = datetime.datetime.utcnow() + datetime.timedelta(hours=2)
+    cairo_date = cairo_now.strftime("%Y-%m-%d")
 
-# 4) توليد النشرة عبر Gemini API مع بحث Google الحي ونشرها على تطبيقك
-prompt = f"""
-أنت محلل البورصة المصرية المحترف. التاريخ: {cairo_date}. النوع: {mode}.
-بيانات المحفظة: {json.dumps(portfolio, ensure_ascii=False)}
-المؤشرات الكمية: {json.dumps(quant, ensure_ascii=False)}
-ابحث في الويب عن أحدث أخبار البورصة المصرية والذهب والدولار والفيدرالي والسلع اليوم،
-وأعدّ JSON مطابقاً لـ briefing_schema.json فقط بدون أي نص خارج JSON.
+    if mode == "intraday_alert":
+        alerts = []
+        for s in quant:
+            if "error" in s:
+                continue
+            sym, px, rsi, rvol = s["symbol"], s["current_price"], s["rsi"], s["rvol"]
+            if sym == "EGAL" and px >= 300.0:
+                alerts.append(f"EGAL وصل {px} — منطقة تخفيف 700-900 سهم!")
+            elif sym == "EFID" and px >= 21.40 and rvol >= 1.2:
+                alerts.append(f"EFID اختراق {px} بسيولة RVOL {rvol}x!")
+            elif rsi <= 30.0:
+                alerts.append(f"{sym} تشبع بيعي حاد RSI {rsi} عند {px}")
+        if alerts:
+            notify("تنبيه جلسة EGX:\n" + "\n".join(alerts))
+        print("Intraday check complete. Alerts:", len(alerts))
+        return
+
+    prompt = f"""
+أنت محلل البورصة المصرية المحترف. التاريخ بتوقيت القاهرة: {cairo_date}. نوع النشرة: {mode}.
+بيانات المحفظة الحية: {json.dumps(portfolio, ensure_ascii=False)}
+المؤشرات الكمية المحسوبة: {json.dumps(quant, ensure_ascii=False)}
+
+ابحث في الويب عن أحدث بيانات إغلاق أو افتتاح EGX30 وEGX70، تدفقات المؤسسات والأجانب، أخبار شركات المحفظة والمراقبة، الفيدرالي، الذهب XAUUSD وعيار 24، الدولار/الجنيه، LME الألومنيوم، اليوريا، برنت، وقناة السويس.
+أعدّ كائن JSON صالح 100% فقط (بدون أي نص خارج JSON) يطابق الحقول التالية:
+date, type, executive_plan (market_stance, top_priority, session_rules), market_summary (egx30, egx70, turnover_egp_m, sentiment, headline), smart_money_flows, macro_and_logistics, commodities_and_macro, domino_insights, rumor_radar (7-10 عناصر بروابط مباشرة), stock_cards (المراكز المفتوحة holding أولاً ثم watchlist، مع thesis <= 12 كلمة وحساب max_shares_1pct_25pct بدقة), gold_outlook, audit_note.
 """
-gem_res = http_json(
-    f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}",
-    method="POST",
-    headers={"Content-Type": "application/json"},
-    body={
-        "contents": [{"parts": [{"text": prompt}]}],
-        "tools": [{"google_search": {}}],
-        "generationConfig": {"responseMimeType": "application/json"},
-    },
-)
-briefing_json = json.loads(gem_res["candidates"][0]["content"]["parts"][0]["text"])
-briefing_json["date"] = cairo_date
-briefing_json["type"] = mode
+    gem_res = http_json(
+        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}",
+        method="POST",
+        headers={"Content-Type": "application/json"},
+        body={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "tools": [{"google_search": {}}],
+        },
+    )
+    raw_text = "".join(p.get("text", "") for p in gem_res["candidates"][0]["content"]["parts"])
+    briefing_json = extract_json(raw_text)
+    briefing_json["date"] = cairo_date
+    briefing_json["type"] = mode
 
-res = http_json(
-    BRIEFING_URL,
-    method="POST",
-    headers={"Content-Type": "application/json", "x-api-key": API_KEY, "User-Agent": UA},
-    body=briefing_json,
-)
-send_telegram(f"✅ تم نشر *{mode}* ({cairo_date}) تلقائياً على التطبيق:\n{briefing_json['executive_plan']['top_priority']}")
-print("Published:", res)
+    res = http_json(
+        BRIEFING_URL,
+        method="POST",
+        headers={"Content-Type": "application/json", "x-api-key": API_KEY, "User-Agent": UA},
+        body=briefing_json,
+    )
+    priority = briefing_json.get("executive_plan", {}).get("top_priority", "")
+    notify(f"تم نشر {mode} ({cairo_date}) على التطبيق:\n{priority}")
+    print("Published:", res)
+
+if __name__ == "__main__":
+    main()
