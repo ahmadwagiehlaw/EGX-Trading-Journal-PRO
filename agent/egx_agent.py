@@ -3,8 +3,10 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
+from urllib.error import HTTPError
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from egx_quant_metrics import analyze_ticker, fetch_ohlcv
@@ -22,8 +24,23 @@ UA = "Mozilla/5.0 (compatible; EGX-Autonomous-Agent/1.0)"
 def http_json(url, method="GET", headers=None, body=None):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return json.loads(r.read().decode("utf-8"))
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except HTTPError as e:
+            retryable = e.code == 429 or (
+                req.get_method() == "GET" and e.code in (500, 502, 503, 504)
+            )
+            if not retryable or attempt == 3:
+                raise
+            retry_after = e.headers.get("Retry-After") if e.headers else None
+            try:
+                delay = min(int(retry_after), 60) if retry_after else 2**attempt
+            except ValueError:
+                delay = 2**attempt
+            e.close()
+            time.sleep(max(delay, 0))
 
 def notify(text):
     if TG_TOKEN and TG_CHAT:
