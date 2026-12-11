@@ -22,7 +22,7 @@ UA = "Mozilla/5.0 (compatible; EGX-Autonomous-Agent/1.0)"
 def http_json(url, method="GET", headers=None, body=None):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
     req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
-    with urllib.request.urlopen(req, timeout=45) as r:
+    with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read().decode("utf-8"))
 
 def notify(text):
@@ -54,6 +54,24 @@ def detect_mode():
         return "intraday_alert"
     return "evening_gazette"
 
+def pick_gemini_model():
+    models_data = http_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}")
+    candidates = [
+        m["name"] for m in models_data.get("models", [])
+        if "generateContent" in m.get("supportedGenerationMethods", [])
+        and "flash" in m["name"].lower()
+        and "tts" not in m["name"].lower()
+        and "image" not in m["name"].lower()
+        and "audio" not in m["name"].lower()
+    ]
+    for pref in ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.0-flash"]:
+        for c in candidates:
+            if pref in c:
+                return c
+    if candidates:
+        return candidates[0]
+    return "models/gemini-3.5-flash"
+
 def extract_json(raw_text):
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.MULTILINE)
     start = cleaned.find("{")
@@ -65,6 +83,7 @@ def main():
     holdings = [p["symbol"] for p in portfolio.get("active_positions", [])]
     watchlist = [w["symbol"] for w in portfolio.get("watchlist", [])]
     tickers = list(dict.fromkeys(holdings + watchlist))
+    print("Loaded tickers:", tickers)
 
     bench_ret_20 = 0.0
     try:
@@ -97,6 +116,9 @@ def main():
         print("Intraday check complete. Alerts:", len(alerts))
         return
 
+    model_name = pick_gemini_model()
+    print("Using Gemini model:", model_name)
+
     prompt = f"""
 أنت محلل البورصة المصرية المحترف. التاريخ بتوقيت القاهرة: {cairo_date}. نوع النشرة: {mode}.
 بيانات المحفظة الحية: {json.dumps(portfolio, ensure_ascii=False)}
@@ -107,7 +129,7 @@ def main():
 date, type, executive_plan (market_stance, top_priority, session_rules), market_summary (egx30, egx70, turnover_egp_m, sentiment, headline), smart_money_flows, macro_and_logistics, commodities_and_macro, domino_insights, rumor_radar (7-10 عناصر بروابط مباشرة), stock_cards (المراكز المفتوحة holding أولاً ثم watchlist، مع thesis <= 12 كلمة وحساب max_shares_1pct_25pct بدقة), gold_outlook, audit_note.
 """
     gem_res = http_json(
-        f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_KEY}",
+        f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_KEY}",
         method="POST",
         headers={"Content-Type": "application/json"},
         body={
