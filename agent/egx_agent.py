@@ -8,7 +8,7 @@ API_KEY = os.environ["JOURNAL_API_KEY"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-UA = "Mozilla/5.0 (compatible; EGX-Dinamo-Agent/2.0)"
+UA = "Mozilla/5.0 (compatible; EGX-Dinamo-Agent/2.1)"
 
 PORTFOLIO_STATE = {
     "updated": "2026-12-11",
@@ -45,36 +45,54 @@ def notify(text):
             print("Telegram error:", e)
 
 def num(v, d=0.0):
-    try: return float(v) if v is not None else float(d)
+    try:
+        if isinstance(v, str): v = v.replace(",", "").strip()
+        return float(v) if v is not None else float(d)
     except Exception: return float(d)
 
+def as_dict(v):
+    return v if isinstance(v, dict) else {}
+
+def as_str(v, d="-"):
+    if isinstance(v, dict): return str(v.get("message") or v.get("summary") or json.dumps(v, ensure_ascii=False))
+    if isinstance(v, list): return " | ".join(str(x) for x in v)
+    return str(v) if v is not None else d
+
 def sanitize(b, quant):
+    b = as_dict(b)
     qmap = {s["symbol"]: s for s in quant if "error" not in s}
-    ms = b.setdefault("market_summary", {})
-    for k in ("egx30", "egx70"):
-        ms[k] = {"value": num(ms.get(k, {}).get("value")), "change_pct": num(ms.get(k, {}).get("change_pct"))}
-    ms["turnover_egp_m"] = num(ms.get("turnover_egp_m"))
-    ms.setdefault("sentiment", "متوازن")
-    ms.setdefault("headline", "تحديث دينامو")
-    sm = b.setdefault("smart_money_flows", {})
-    for k in ("egyptians_inst_m", "foreigners_inst_m", "arabs_inst_m", "retail_m"):
-        sm[k] = num(sm.get(k))
-    sm.setdefault("summary", "-")
-    cm = b.setdefault("commodities_and_macro", {})
-    for k in ("lme_aluminum", "urea", "brent", "gold_xauusd", "gold_egp_24k"):
-        cm[k] = {"price": num(cm.get(k, {}).get("price")), "change_pct": num(cm.get(k, {}).get("change_pct")), "impact": str(cm.get(k, {}).get("impact", "-"))}
-    cm["usd_egp"] = {"rate": num(cm.get("usd_egp", {}).get("rate"), 54.0), "change_pct": num(cm.get("usd_egp", {}).get("change_pct")), "note": str(cm.get("usd_egp", {}).get("note", "-"))}
-    cm.setdefault("geopolitics", "-")
-    go = b.setdefault("gold_outlook", {})
-    go["support"], go["resistance"] = num(go.get("support"), 3700), num(go.get("resistance"), 3820)
-    go.setdefault("trend", "تصحيحي")
-    go.setdefault("action_note", "مراقبة XAUUSD لاصطياد قاع")
+    ep = as_dict(b.get("executive_plan"))
+    b["executive_plan"] = {"market_stance": as_str(ep.get("market_stance"), "دفاعي"), "top_priority": as_str(ep.get("top_priority"), "-"), "session_rules": [as_str(x) for x in (ep.get("session_rules") if isinstance(ep.get("session_rules"), list) else [])]}
+    ms = as_dict(b.get("market_summary"))
+    b["market_summary"] = {
+        "egx30": {"value": num(as_dict(ms.get("egx30")).get("value")), "change_pct": num(as_dict(ms.get("egx30")).get("change_pct"))},
+        "egx70": {"value": num(as_dict(ms.get("egx70")).get("value")), "change_pct": num(as_dict(ms.get("egx70")).get("change_pct"))},
+        "turnover_egp_m": num(ms.get("turnover_egp_m")),
+        "sentiment": as_str(ms.get("sentiment"), "متوازن"),
+        "headline": as_str(ms.get("headline"), "تحديث دينامو")
+    }
+    sm = as_dict(b.get("smart_money_flows"))
+    b["smart_money_flows"] = {k: num(sm.get(k)) for k in ("egyptians_inst_m", "foreigners_inst_m", "arabs_inst_m", "retail_m")}
+    b["smart_money_flows"]["summary"] = as_str(sm.get("summary"), "-")
+    ml = as_dict(b.get("macro_and_logistics"))
+    b["macro_and_logistics"] = {k: as_str(ml.get(k), "-") for k in ("fed_and_global", "egypt_public_finance", "shipping_and_logistics")}
+    cm = as_dict(b.get("commodities_and_macro"))
+    new_cm = {k: {"price": num(as_dict(cm.get(k)).get("price")), "change_pct": num(as_dict(cm.get(k)).get("change_pct")), "impact": as_str(as_dict(cm.get(k)).get("impact"), "-")} for k in ("lme_aluminum", "urea", "brent", "gold_xauusd", "gold_egp_24k")}
+    new_cm["usd_egp"] = {"rate": num(as_dict(cm.get("usd_egp")).get("rate"), 54.0), "change_pct": num(as_dict(cm.get("usd_egp")).get("change_pct")), "note": as_str(as_dict(cm.get("usd_egp")).get("note"), "-")}
+    new_cm["geopolitics"] = as_str(cm.get("geopolitics"), "-")
+    b["commodities_and_macro"] = new_cm
+    go = as_dict(b.get("gold_outlook"))
+    b["gold_outlook"] = {"trend": as_str(go.get("trend"), "تصحيحي"), "support": num(go.get("support"), 3700), "resistance": num(go.get("resistance"), 3820), "action_note": as_str(go.get("action_note"), "مراقبة XAUUSD")}
+    b["audit_note"] = as_str(b.get("audit_note"), "-")
     cards = []
-    for c in b.get("stock_cards", []):
-        q = qmap.get(c.get("symbol", ""), {})
+    for c in (b.get("stock_cards") if isinstance(b.get("stock_cards"), list) else []):
+        c = as_dict(c)
+        if not c.get("symbol"): continue
+        q = qmap.get(c["symbol"], {})
         for k, d in [("current_price", q.get("current_price", 0)), ("rsi", q.get("rsi", 50)), ("ema21", q.get("ema21", 0)), ("ema55", q.get("ema55", 0)), ("atr", q.get("atr", 0)), ("rvol", q.get("rvol", 1)), ("shakeout_level", q.get("shakeout_level", 0)), ("stop", 0), ("target1", 0), ("target2", 0), ("max_shares_1pct_25pct", 0)]:
             c[k] = num(c.get(k), d)
         c["max_shares_1pct_25pct"] = int(c["max_shares_1pct_25pct"])
+        c["thesis"] = as_str(c.get("thesis"), "-")
         cards.append(c)
     b["stock_cards"] = cards
     return b
@@ -147,15 +165,15 @@ def main():
         f"أنت 'دينامو' مساعد إدارة محفظة البورصة المصرية بالعامية المصرية المختصرة والمباشرة. التاريخ: {cairo_date} الساعة {cairo_now.strftime('%H:%M')} القاهرة. الوضع: {mode}. "
         f"المحفظة والقواعد: {json.dumps(PORTFOLIO_STATE, ensure_ascii=False)}. المؤشرات الكمية: {json.dumps(quant, ensure_ascii=False)}. أخبار RSS الحية: {json.dumps(news, ensure_ascii=False)}. "
         "قواعدك: قيّم Dead Cat Bounce على خبر الصندوق، عند +2% بيع 15-20% من EGAL وعند -2% امنع البيع، حلل XAUUSD فقط، اذكر رادار الشورت سيلينج (17 ديسمبر)، في pre_auction احسم قرار الشراء/البيع نهاية الجلسة. "
-        "أعد JSON صالح 100% فقط بالحقول: date, type, executive_plan (market_stance, top_priority, session_rules), market_summary (egx30, egx70, turnover_egp_m, sentiment, headline), smart_money_flows, macro_and_logistics, commodities_and_macro, domino_insights, rumor_radar, stock_cards (EGAL, ABUK, SWDY كـ holding أولاً ثم PHAR, COMI, MFPC, OCDI, OLFI, ALCN كـ watchlist), gold_outlook, audit_note, telegram_summary (ملخص بالعامية + سيناريو +2%/-2% + سؤال عملي واحد)."
+        "أعد JSON صالح 100% فقط بالحقول: date, type, executive_plan (market_stance, top_priority, session_rules), market_summary (egx30:{value,change_pct}, egx70:{value,change_pct}, turnover_egp_m, sentiment, headline), smart_money_flows, macro_and_logistics, commodities_and_macro, domino_insights, rumor_radar, stock_cards (EGAL, ABUK, SWDY كـ holding أولاً ثم PHAR, COMI, MFPC, OCDI, OLFI, ALCN كـ watchlist), gold_outlook, audit_note (نص عادي string فقط وليس object), telegram_summary (ملخص بالعامية + سيناريو +2%/-2% + سؤال عملي واحد)."
     )
     raw = call_gemini(prompt)
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.MULTILINE)
     briefing = sanitize(json.loads(cleaned[cleaned.find("{") : cleaned.rfind("}") + 1]), quant)
-    tg_msg = briefing.pop("telegram_summary", "")
+    tg_msg = as_str(briefing.pop("telegram_summary", ""), "")
     briefing["date"], briefing["type"] = cairo_date, api_type
     res = http_json(BRIEFING_URL, "POST", {"Content-Type": "application/json", "x-api-key": API_KEY, "User-Agent": UA}, briefing)
-    notify(f"[{mode}] {cairo_date}\n{tg_msg or briefing.get('executive_plan', {}).get('top_priority', '')}")
+    notify(f"[{mode}] {cairo_date}\n{tg_msg or briefing['executive_plan']['top_priority']}")
     print("Published:", res)
 
 if __name__ == "__main__":
