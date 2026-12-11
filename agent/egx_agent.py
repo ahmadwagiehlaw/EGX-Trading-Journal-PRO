@@ -1,15 +1,35 @@
-import datetime, json, os, re, sys, time, urllib.error, urllib.request
+import datetime, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from egx_quant_metrics import analyze_ticker, fetch_ohlcv
 
-PORTFOLIO_URL = "https://traingjournal.web.app/api/agent/portfolio"
 BRIEFING_URL = "https://traingjournal.web.app/api/agent/briefing"
 API_KEY = os.environ["JOURNAL_API_KEY"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-UA = "Mozilla/5.0 (compatible; EGX-Autonomous-Agent/1.0)"
+UA = "Mozilla/5.0 (compatible; EGX-Dinamo-Agent/2.0)"
+
+PORTFOLIO_STATE = {
+    "updated": "2026-12-11",
+    "total_capital_egp": 973700,
+    "available_cash_egp": 0,
+    "note": "محبوس بلا كاش، بصطاد قاع. تخفيف 15-20% من EGAL على أي ارتداد +2% لبناء كاش.",
+    "holdings": [
+        {"symbol": "EGAL", "shares": 2823, "main_shares": 2513, "mubasher_shares": 310, "avg_entry": 300.35, "weight_pct": 83.5},
+        {"symbol": "ABUK", "shares": 1500, "avg_entry": 71.33},
+        {"symbol": "SWDY", "shares": 500, "avg_entry": 110.0}
+    ],
+    "watchlist": ["PHAR", "COMI", "MFPC", "OCDI", "OLFI", "ALCN"],
+    "global_watch": ["CBKD.IL", "GC=F", "BZ=F", "EGP=X"],
+    "gold_status": "بعت 10 جم @ 8645 (+1500 ج.م ربح) وبصطاد قاع في الذهب العالمي XAUUSD فقط.",
+    "macro_context": "اجتماع صندوق النقد 11 ديسمبر (2.3B$) وينتهي البرنامج 15 ديسمبر بلا برنامج جديد. التضخم 14.3% والوقود ارتفع 10%. الشورت سيلينج يبدأ الخميس 17 ديسمبر بـ10 شركات (منها العربي الأفريقي وهيرميس، ومباشر غير مرخصة)."
+}
+
+def http_get(url):
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=25) as r:
+        return r.read().decode("utf-8", errors="ignore")
 
 def http_json(url, method="GET", headers=None, body=None):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
@@ -20,16 +40,44 @@ def http_json(url, method="GET", headers=None, body=None):
 def notify(text):
     if TG_TOKEN and TG_CHAT:
         try:
-            http_json(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", "POST", {"Content-Type": "application/json"}, {"chat_id": TG_CHAT, "text": text})
+            http_json(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", "POST", {"Content-Type": "application/json"}, {"chat_id": TG_CHAT, "text": text[:3800]})
         except Exception as e:
             print("Telegram error:", e)
+
+def fetch_rss_news():
+    queries = [
+        ("البورصة المصرية إفصاحات", "ar", "EG"),
+        ("مصر للألومنيوم OR أبوقير للأسمدة OR السويدي إليكتريك OR التجاري الدولي", "ar", "EG"),
+        ("صندوق النقد الدولي مصر الدولار التضخم", "ar", "EG"),
+        ("الشورت سيلينج البورصة المصرية", "ar", "EG"),
+        ("XAUUSD gold price OR Brent crude OR LME aluminum", "en", "US")
+    ]
+    items = []
+    for q, lang, gl in queries:
+        try:
+            url = f"https://news.google.com/rss/search?q={urllib.parse.quote(q)}&hl={lang}&gl={gl}&ceid={gl}:{lang}"
+            root = ET.fromstring(http_get(url))
+            for it in root.findall("./channel/item")[:4]:
+                items.append({
+                    "title": (it.findtext("title") or "").strip(),
+                    "pubDate": (it.findtext("pubDate") or "").strip(),
+                    "link": (it.findtext("link") or "").strip()
+                })
+        except Exception as e:
+            print("RSS error:", q, e)
+    return items
 
 def detect_mode():
     forced = os.environ.get("FORCE_MODE", "").strip()
     if forced:
         return forced
-    h = (datetime.datetime.utcnow() + datetime.timedelta(hours=2)).hour
-    return "morning_brief" if 8 <= h <= 9 else ("intraday_alert" if 10 <= h <= 14 else "evening_gazette")
+    now = datetime.datetime.utcnow() + datetime.timedelta(hours=2)
+    h, m = now.hour, now.minute
+    if h == 8: return "pre_open"
+    if h == 9: return "morning_brief"
+    if 10 <= h <= 13: return "intraday_alert"
+    if h == 14: return "pre_auction"
+    return "evening_gazette"
 
 def get_flash_models():
     data = http_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}")
@@ -39,28 +87,20 @@ def get_flash_models():
 
 def call_gemini(prompt):
     last_err = None
-    for m in get_flash_models()[:4]:
-        for search in [True, False]:
-            try:
-                print(f"Trying {m} (search={search})...")
-                body = {"contents": [{"parts": [{"text": prompt}]}]}
-                if search:
-                    body["tools"] = [{"google_search": {}}]
-                res = http_json(f"https://generativelanguage.googleapis.com/v1beta/{m}:generateContent?key={GEMINI_KEY}", "POST", {"Content-Type": "application/json"}, body)
-                return "".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"])
-            except urllib.error.HTTPError as e:
-                err_msg = e.read().decode("utf-8", errors="ignore")
-                print(f"{m} (search={search}) HTTP {e.code}: {err_msg[:300]}")
-                last_err = e
-                time.sleep(2)
-                if e.code == 404:
-                    break
+    for m in get_flash_models()[:5]:
+        try:
+            print("Calling:", m)
+            body = {"contents": [{"parts": [{"text": prompt}]}]}
+            res = http_json(f"https://generativelanguage.googleapis.com/v1beta/{m}:generateContent?key={GEMINI_KEY}", "POST", {"Content-Type": "application/json"}, body)
+            return "".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"])
+        except urllib.error.HTTPError as e:
+            print(f"{m} HTTP {e.code}: {e.read().decode('utf-8', errors='ignore')[:200]}")
+            last_err = e
+            time.sleep(2)
     raise RuntimeError(f"All Gemini models failed: {last_err}")
 
 def main():
-    portfolio = http_json(PORTFOLIO_URL, headers={"x-api-key": API_KEY, "User-Agent": UA})
-    tickers = list(dict.fromkeys([p["symbol"] for p in portfolio.get("active_positions", [])] + [w["symbol"] for w in portfolio.get("watchlist", [])]))
-    print("Loaded tickers:", tickers)
+    tickers = [h["symbol"] for h in PORTFOLIO_STATE["holdings"]] + PORTFOLIO_STATE["watchlist"] + PORTFOLIO_STATE["global_watch"]
     bench = 0.0
     try:
         bars = fetch_ohlcv("%5ECASE30")
@@ -70,31 +110,44 @@ def main():
         pass
     quant = [analyze_ticker(t, bench) for t in tickers]
     mode = detect_mode()
-    cairo_date = (datetime.datetime.utcnow() + datetime.timedelta(hours=2)).strftime("%Y-%m-%d")
+    cairo_now = datetime.datetime.utcnow() + datetime.timedelta(hours=2)
+    cairo_date = cairo_now.strftime("%Y-%m-%d")
 
     if mode == "intraday_alert":
         alerts = []
         for s in quant:
             if "error" in s: continue
-            sym, px, rsi, rvol = s["symbol"], s["current_price"], s["rsi"], s["rvol"]
-            if sym == "EGAL" and px >= 300.0: alerts.append(f"EGAL وصل {px} — منطقة تخفيف 700-900 سهم!")
-            elif sym == "EFID" and px >= 21.40 and rvol >= 1.2: alerts.append(f"EFID اختراق {px} بسيولة RVOL {rvol}x!")
-            elif rsi <= 30.0: alerts.append(f"{sym} تشبع بيعي حاد RSI {rsi} عند {px}")
-        if alerts: notify("تنبيه جلسة EGX:\n" + "\n".join(alerts))
+            sym, px, chg, rsi, rvol = s["symbol"], s["current_price"], s["change_pct"], s["rsi"], s["rvol"]
+            if sym == "EGAL" and (chg >= 2.0 or px >= 295.0):
+                alerts.append(f"EGAL ارتد لـ {px} ({chg:+.1f}%) — فرصة تخفيف 15-20% (420-560 سهم)!")
+            elif sym == "GC=F" and px <= 3700:
+                alerts.append(f"ذهب عالمي (GC=F) وصل {px}$ — قرب منطقة اصطياد قاع!")
+            elif sym == "CBKD.IL" and abs(chg) >= 2.0:
+                alerts.append(f"COMI لندن (CBKD.IL) تحرك {chg:+.1f}% عند {px}$")
+            elif sym in PORTFOLIO_STATE["watchlist"] and rsi <= 33.0:
+                alerts.append(f"{sym} وصل تشبع بيعي RSI {rsi} عند {px}")
+        if alerts:
+            notify("رادار دينامو اللحظي:\n" + "\n".join(alerts))
+        print("Intraday check done. Alerts:", len(alerts))
         return
 
+    news = fetch_rss_news()
+    api_type = "morning_brief" if mode in ("pre_open", "morning_brief", "pre_auction") else "evening_gazette"
     prompt = (
-        f"أنت محلل البورصة المصرية المحترف. التاريخ بتوقيت القاهرة: {cairo_date}. نوع النشرة: {mode}. "
-        f"المحفظة: {json.dumps(portfolio, ensure_ascii=False)}. المؤشرات الكمية: {json.dumps(quant, ensure_ascii=False)}. "
-        "ابحث في الويب عن أحدث أخبار البورصة المصرية EGX30 وEGX70، تدفقات المؤسسات، الفيدرالي، الذهب XAUUSD وعيار 24، الدولار، LME، اليوريا، برنت، وقناة السويس. "
-        "أعد JSON صالح 100% فقط (بدون نص خارج JSON) يطابق الحقول: date, type, executive_plan (market_stance, top_priority, session_rules), market_summary (egx30, egx70, turnover_egp_m, sentiment, headline), smart_money_flows, macro_and_logistics, commodities_and_macro, domino_insights, rumor_radar (7-10 عناصر بروابط مباشرة), stock_cards (holding أولاً ثم watchlist، thesis <= 12 كلمة، max_shares_1pct_25pct بدقة), gold_outlook, audit_note."
+        f"أنت 'دينامو' مساعد إدارة محفظة البورصة المصرية بالعامية المصرية المختصرة والمباشرة. التاريخ: {cairo_date} الساعة {cairo_now.strftime('%H:%M')} القاهرة. الوضع: {mode}. "
+        f"المحفظة والقواعد الصارمة: {json.dumps(PORTFOLIO_STATE, ensure_ascii=False)}. "
+        f"المؤشرات الكمية الحقيقية (قول 'آخر سعر متاح'): {json.dumps(quant, ensure_ascii=False)}. "
+        f"أحدث أخبار RSS الحية بروابطها: {json.dumps(news, ensure_ascii=False)}. "
+        "قواعدك: 1) لا تكرر أخبار قديمة، 2) قيّم هل أي صعود Dead Cat Bounce على خبر الصندوق أم حقيقي، 3) عند الارتداد +2% اقترح بيع 15-20% من EGAL وعند الهبوط -2% امنع البيع، 4) حلل الذهب العالمي XAUUSD فقط لاصطياد قاع، 5) اذكر رادار الشورت سيلينج (17 ديسمبر)، 6) في وضع pre_auction (2 ظهراً) احسم قرار هل أشتري أم أبيع نهاية الجلسة، 7) ضع سيناريو +2% و -2% وسؤال عملي واحد في telegram_summary. "
+        "أعد JSON صالح 100% فقط يحتوي على الحقول: date, type, executive_plan (market_stance, top_priority, session_rules), market_summary (egx30, egx70, turnover_egp_m, sentiment, headline), smart_money_flows, macro_and_logistics, commodities_and_macro, domino_insights, rumor_radar (من أخبار RSS بروابطها الحقيقية), stock_cards (EGAL, ABUK, SWDY كـ holding أولاً ثم PHAR, COMI, MFPC, OCDI, OLFI, ALCN كـ watchlist بـ thesis <= 12 كلمة), gold_outlook (XAUUSD فقط), audit_note, telegram_summary (ملخص بالعامية المصرية + سيناريو +2%/-2% + سؤال عملي واحد)."
     )
     raw = call_gemini(prompt)
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.MULTILINE)
     briefing = json.loads(cleaned[cleaned.find("{") : cleaned.rfind("}") + 1])
-    briefing["date"], briefing["type"] = cairo_date, mode
+    tg_msg = briefing.pop("telegram_summary", "")
+    briefing["date"], briefing["type"] = cairo_date, api_type
     res = http_json(BRIEFING_URL, "POST", {"Content-Type": "application/json", "x-api-key": API_KEY, "User-Agent": UA}, briefing)
-    notify(f"تم نشر {mode} ({cairo_date}) على التطبيق:\n{briefing.get('executive_plan', {}).get('top_priority', '')}")
+    notify(f"[{mode}] {cairo_date}\n{tg_msg or briefing.get('executive_plan', {}).get('top_priority', '')}")
     print("Published:", res)
 
 if __name__ == "__main__":
