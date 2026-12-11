@@ -4,13 +4,19 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Mode"
+        description: "pre_open | morning_brief | intraday_alert | pre_auction | evening_gazette"
         required: true
         default: "evening_gazette"
   schedule:
-    - cron: "20 7 * * 0-4"
-    - cron: "0 19 * * 0-4,6"
-    - cron: "0,30 8-12 * * 0-4"
+    # 8:00 AM & 9:30 AM Cairo (06:00, 07:30 UTC) Sun-Thu
+    - cron: "0 6 * * 0-4"
+    - cron: "30 7 * * 0-4"
+    # Every 30 mins 10:00-13:30 Cairo (08:00-11:30 UTC) Sun-Thu -> Pure Python Alert
+    - cron: "0,30 8-11 * * 0-4"
+    # 2:00 PM Cairo Pre-Auction (12:00 UTC) Sun-Thu
+    - cron: "0 12 * * 0-4"
+    # 8:30 PM Cairo Evening Gazette (18:30 UTC) Sun-Thu & Sat
+    - cron: "30 18 * * 0-4,6"
 
 jobs:
   run-agent:
