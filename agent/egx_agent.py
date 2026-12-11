@@ -1,12 +1,4 @@
-import datetime
-import json
-import os
-import re
-import sys
-import time
-import urllib.error
-import urllib.parse
-import urllib.request
+import datetime, json, os, re, sys, time, urllib.error, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from egx_quant_metrics import analyze_ticker, fetch_ohlcv
@@ -17,8 +9,6 @@ API_KEY = os.environ["JOURNAL_API_KEY"]
 GEMINI_KEY = os.environ["GEMINI_API_KEY"]
 TG_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 TG_CHAT = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-WA_PHONE = os.environ.get("WHATSAPP_PHONE", "").strip()
-WA_KEY = os.environ.get("WHATSAPP_APIKEY", "").strip()
 UA = "Mozilla/5.0 (compatible; EGX-Autonomous-Agent/1.0)"
 
 def http_json(url, method="GET", headers=None, body=None):
@@ -30,75 +20,36 @@ def http_json(url, method="GET", headers=None, body=None):
 def notify(text):
     if TG_TOKEN and TG_CHAT:
         try:
-            http_json(
-                f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage",
-                method="POST",
-                headers={"Content-Type": "application/json"},
-                body={"chat_id": TG_CHAT, "text": text},
-            )
+            http_json(f"https://api.telegram.org/bot{TG_TOKEN}/sendMessage", "POST", {"Content-Type": "application/json"}, {"chat_id": TG_CHAT, "text": text})
         except Exception as e:
             print("Telegram error:", e)
-    if WA_PHONE and WA_KEY:
-        try:
-            q = urllib.parse.urlencode({"phone": WA_PHONE, "text": text, "apikey": WA_KEY})
-            urllib.request.urlopen(f"https://api.callmebot.com/whatsapp.php?{q}", timeout=20).read()
-        except Exception as e:
-            print("WhatsApp error:", e)
 
 def detect_mode():
     forced = os.environ.get("FORCE_MODE", "").strip()
     if forced:
         return forced
-    cairo_now = datetime.datetime.utcnow() + datetime.timedelta(hours=2)
-    if 8 <= cairo_now.hour <= 9:
-        return "morning_brief"
-    if 10 <= cairo_now.hour <= 14:
-        return "intraday_alert"
-    return "evening_gazette"
+    h = (datetime.datetime.utcnow() + datetime.timedelta(hours=2)).hour
+    return "morning_brief" if 8 <= h <= 9 else ("intraday_alert" if 10 <= h <= 14 else "evening_gazette")
 
 def get_flash_models():
-    models_data = http_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}")
-    candidates = [
-        m["name"] for m in models_data.get("models", [])
-        if "generateContent" in m.get("supportedGenerationMethods", [])
-        and "flash" in m["name"].lower()
-        and not any(x in m["name"].lower() for x in ["tts", "image", "audio", "live", "thinking"])
-    ]
-    ordered = []
-    for pref in ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash"]:
-        for c in candidates:
-            if pref in c and c not in ordered:
-                ordered.append(c)
-    for c in candidates:
-        if c not in ordered:
-            ordered.append(c)
-    return ordered or ["models/gemini-3.5-flash"]
+    data = http_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={GEMINI_KEY}")
+    cands = [m["name"] for m in data.get("models", []) if "generateContent" in m.get("supportedGenerationMethods", []) and "flash" in m["name"].lower() and not any(x in m["name"].lower() for x in ["tts", "image", "audio", "live", "thinking"])]
+    ordered = [c for p in ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.0-flash", "gemini-3.8-flash"] for c in cands if p in c]
+    return list(dict.fromkeys(ordered + cands)) or ["models/gemini-3.5-flash"]
 
-def extract_json(raw_text):
-    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text.strip(), flags=re.MULTILINE)
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    return json.loads(cleaned[start : end + 1])
-
-def call_gemini_with_fallback(prompt):
-    models = get_flash_models()
+def call_gemini(prompt):
     last_err = None
-    for model_name in models:
-        for use_search in [True, False]:
+    for m in get_flash_models():
+        for search in [True, False]:
             try:
-                print(f"Trying {model_name} (search={use_search})...")
+                print(f"Trying {m} (search={search})...")
                 body = {"contents": [{"parts": [{"text": prompt}]}]}
-                if use_search:
+                if search:
                     body["tools"] = [{"google_search": {}}]
-                gem_res = http_json(
-                    f"https://generativelanguage.googleapis.com/v1beta/{model_name}:generateContent?key={GEMINI_KEY}",
-                    method="POST",
-                    headers={"Content-Type": "application/json"},
-                    body=body,
-                )
-                return "".join(p.get("text", "") for p in gem_res["candidates"][0]["content"]["parts"])
+                res = http_json(f"https://generativelanguage.googleapis.com/v1beta/{m}:generateContent?key={GEMINI_KEY}", "POST", {"Content-Type": "application/json"}, body)
+                return "".join(p.get("text", "") for p in res["candidates"][0]["content"]["parts"])
             except urllib.error.HTTPError as e:
-                print(f"Model {model_name} (search={use_search}) failed: HTTP {e.code}")
+                print(f"{m} failed: HTTP {e.code}")
                 last_err = e
                 time.sleep(2)
                 if e.code in (404, 429):
@@ -107,45 +58,43 @@ def call_gemini_with_fallback(prompt):
 
 def main():
     portfolio = http_json(PORTFOLIO_URL, headers={"x-api-key": API_KEY, "User-Agent": UA})
-    holdings = [p["symbol"] for p in portfolio.get("active_positions", [])]
-    watchlist = [w["symbol"] for w in portfolio.get("watchlist", [])]
-    tickers = list(dict.fromkeys(holdings + watchlist))
+    tickers = list(dict.fromkeys([p["symbol"] for p in portfolio.get("active_positions", [])] + [w["symbol"] for w in portfolio.get("watchlist", [])]))
     print("Loaded tickers:", tickers)
-
-    bench_ret_20 = 0.0
+    bench = 0.0
     try:
-        egx_bars = fetch_ohlcv("%5ECASE30")
-        if len(egx_bars) >= 21:
-            c = [b["c"] for b in egx_bars]
-            bench_ret_20 = ((c[-1] - c[-21]) / c[-21]) * 100.0
+        bars = fetch_ohlcv("%5ECASE30")
+        if len(bars) >= 21:
+            bench = ((bars[-1]["c"] - bars[-21]["c"]) / bars[-21]["c"]) * 100.0
     except Exception:
         pass
-
-    quant = [analyze_ticker(t, bench_ret_20) for t in tickers]
+    quant = [analyze_ticker(t, bench) for t in tickers]
     mode = detect_mode()
-    cairo_now = datetime.datetime.utcnow() + datetime.timedelta(hours=2)
-    cairo_date = cairo_now.strftime("%Y-%m-%d")
+    cairo_date = (datetime.datetime.utcnow() + datetime.timedelta(hours=2)).strftime("%Y-%m-%d")
 
     if mode == "intraday_alert":
         alerts = []
         for s in quant:
-            if "error" in s:
-                continue
+            if "error" in s: continue
             sym, px, rsi, rvol = s["symbol"], s["current_price"], s["rsi"], s["rvol"]
-            if sym == "EGAL" and px >= 300.0:
-                alerts.append(f"EGAL وصل {px} — منطقة تخفيف 700-900 سهم!")
-            elif sym == "EFID" and px >= 21.40 and rvol >= 1.2:
-                alerts.append(f"EFID اختراق {px} بسيولة RVOL {rvol}x!")
-            elif rsi <= 30.0:
-                alerts.append(f"{sym} تشبع بيعي حاد RSI {rsi} عند {px}")
-        if alerts:
-            notify("تنبيه جلسة EGX:\n" + "\n".join(alerts))
-        print("Intraday check complete. Alerts:", len(alerts))
+            if sym == "EGAL" and px >= 300.0: alerts.append(f"EGAL وصل {px} — منطقة تخفيف 700-900 سهم!")
+            elif sym == "EFID" and px >= 21.40 and rvol >= 1.2: alerts.append(f"EFID اختراق {px} بسيولة RVOL {rvol}x!")
+            elif rsi <= 30.0: alerts.append(f"{sym} تشبع بيعي حاد RSI {rsi} عند {px}")
+        if alerts: notify("تنبيه جلسة EGX:\n" + "\n".join(alerts))
         return
 
-    prompt = f"""
-أنت محلل البورصة المصرية المحترف. التاريخ بتوقيت القاهرة: {cairo_date}. نوع النشرة: {mode}.
-بيانات المحفظة الحية: {json.dumps(portfolio, ensure_ascii=False)}
-المؤشرات الكمية المحسوبة: {json.dumps(quant, ensure_ascii=False)}
+    prompt = (
+        f"أنت محلل البورصة المصرية المحترف. التاريخ بتوقيت القاهرة: {cairo_date}. نوع النشرة: {mode}. "
+        f"المحفظة: {json.dumps(portfolio, ensure_ascii=False)}. المؤشرات الكمية: {json.dumps(quant, ensure_ascii=False)}. "
+        "ابحث في الويب عن أحدث أخبار البورصة المصرية EGX30 وEGX70، تدفقات المؤسسات، الفيدرالي، الذهب XAUUSD وعيار 24، الدولار، LME، اليوريا، برنت، وقناة السويس. "
+        "أعد JSON صالح 100% فقط (بدون نص خارج JSON) يطابق الحقول: date, type, executive_plan (market_stance, top_priority, session_rules), market_summary (egx30, egx70, turnover_egp_m, sentiment, headline), smart_money_flows, macro_and_logistics, commodities_and_macro, domino_insights, rumor_radar (7-10 عناصر بروابط مباشرة), stock_cards (holding أولاً ثم watchlist، thesis <= 12 كلمة، max_shares_1pct_25pct بدقة), gold_outlook, audit_note."
+    )
+    raw = call_gemini(prompt)
+    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip(), flags=re.MULTILINE)
+    briefing = json.loads(cleaned[cleaned.find("{") : cleaned.rfind("}") + 1])
+    briefing["date"], briefing["type"] = cairo_date, mode
+    res = http_json(BRIEFING_URL, "POST", {"Content-Type": "application/json", "x-api-key": API_KEY, "User-Agent": UA}, briefing)
+    notify(f"تم نشر {mode} ({cairo_date}) على التطبيق:\n{briefing.get('executive_plan', {}).get('top_priority', '')}")
+    print("Published:", res)
 
-ابحث في الويب عن أحدث بيانات إغلاق أو افتتاح EGX30 وEGX70، تدفقات المؤسسات والأ
+if __name__ == "__main__":
+    main()
