@@ -90,7 +90,6 @@ def notify(text):
     except Exception as error:
         print("Telegram error:", error)
 
-
 def as_dict(value):
     return value if isinstance(value, dict) else {}
 
