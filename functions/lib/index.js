@@ -200,6 +200,39 @@ exports.api = (0, https_1.onRequest)({
             });
             return;
         }
+        if (req.method === 'GET' && path.endsWith('/agent/briefing/recent-headlines')) {
+            const since = String(req.query.since || '').trim();
+            if (!/^\d{4}-\d{2}-\d{2}$/.test(since)) {
+                res.status(400).json({ error: 'Query "since" is required in YYYY-MM-DD format' });
+                return;
+            }
+            const snapshot = await db
+                .collection('daily_briefings')
+                .where('date', '>=', since)
+                .orderBy('date', 'desc')
+                .limit(100)
+                .get();
+            const headlines = new Set();
+            snapshot.forEach((doc) => {
+                const briefing = doc.data();
+                if (Array.isArray(briefing.rumor_radar)) {
+                    briefing.rumor_radar.forEach((item) => {
+                        if (item && typeof item === 'object' && 'title' in item && typeof item.title === 'string') {
+                            headlines.add(item.title);
+                        }
+                    });
+                }
+                if (Array.isArray(briefing.domino_insights)) {
+                    briefing.domino_insights.forEach((item) => {
+                        if (item && typeof item === 'object' && 'news' in item && typeof item.news === 'string') {
+                            headlines.add(item.news);
+                        }
+                    });
+                }
+            });
+            res.status(200).json({ headlines: Array.from(headlines) });
+            return;
+        }
         // 2. POST /api/agent/briefing
         if (req.method === 'POST' && (path.endsWith('/agent/briefing') || path === '/briefing')) {
             const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
@@ -217,7 +250,13 @@ exports.api = (0, https_1.onRequest)({
                 res.status(400).json({ error: 'Field "type" must be "evening_gazette" or "morning_brief"' });
                 return;
             }
-            const docId = `${date}_${type}`;
+            const editionKey = String(body.edition_key || '').trim();
+            const allowedEditionKeys = ['pre_open', 'morning_brief', 'pre_auction'];
+            if (editionKey && (type !== 'morning_brief' || !allowedEditionKeys.includes(editionKey))) {
+                res.status(400).json({ error: 'Field "edition_key" is invalid for this briefing type' });
+                return;
+            }
+            const docId = `${date}_${type}${editionKey ? `_${editionKey}` : ''}`;
             const docRef = db.collection('daily_briefings').doc(docId);
             const existing = await docRef.get();
             const now = Date.now();

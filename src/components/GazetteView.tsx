@@ -131,6 +131,17 @@ function toNum(v: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+function toText(v: unknown, fallback = ''): string {
+  if (typeof v === 'string') return v.trim() || fallback;
+  if (typeof v === 'number' || typeof v === 'boolean') return String(v);
+  if (Array.isArray(v)) return v.map((item) => toText(item)).filter(Boolean).join(' | ') || fallback;
+  if (v && typeof v === 'object') {
+    const row = v as Record<string, unknown>;
+    return toText(row.message ?? row.summary ?? row.title, fallback);
+  }
+  return fallback;
+}
+
 function arr<T>(v: unknown): T[] {
   return Array.isArray(v) ? (v.filter((x) => x !== null && x !== undefined) as T[]) : [];
 }
@@ -141,16 +152,28 @@ function normalizeIndex(v: any) {
 }
 
 function normalizeBriefing(raw: any): DailyBriefing {
-  const b = raw || {};
+  const b = raw && typeof raw === 'object' ? raw : {};
   const ms = b.market_summary && typeof b.market_summary === 'object' ? b.market_summary : undefined;
   const smf = b.smart_money_flows && typeof b.smart_money_flows === 'object' ? b.smart_money_flows : undefined;
   const gold = b.gold_outlook && typeof b.gold_outlook === 'object' ? b.gold_outlook : undefined;
+  const commodities = b.commodities_and_macro && typeof b.commodities_and_macro === 'object'
+    ? b.commodities_and_macro
+    : undefined;
+  const goldQuote = commodities?.gold_xauusd && typeof commodities.gold_xauusd === 'object'
+    ? commodities.gold_xauusd
+    : undefined;
   const plan = b.executive_plan && typeof b.executive_plan === 'object' ? b.executive_plan : undefined;
+  const scenario = b.market_scenario && typeof b.market_scenario === 'object' ? b.market_scenario : {};
+  const shortRadar = b.short_selling_radar && typeof b.short_selling_radar === 'object' ? b.short_selling_radar : {};
+  const firmNames = arr<unknown>(shortRadar.firms).map((value) => toText(value)).filter(Boolean);
   return {
     ...b,
     id: String(b.id ?? ''),
     date: String(b.date ?? ''),
     type: b.type === 'morning_brief' ? 'morning_brief' : 'evening_gazette',
+    mode: toText(b.mode) || undefined,
+    edition_key: toText(b.edition_key) || undefined,
+    edition_label: toText(b.edition_label) || undefined,
     market_summary: ms
       ? {
           ...ms,
@@ -170,20 +193,44 @@ function normalizeBriefing(raw: any): DailyBriefing {
           retail_m: toNum(smf.retail_m),
         }
       : undefined,
-    commodities_and_macro:
-      b.commodities_and_macro && typeof b.commodities_and_macro === 'object' ? b.commodities_and_macro : undefined,
+    commodities_and_macro: commodities,
     macro_and_logistics:
       b.macro_and_logistics && typeof b.macro_and_logistics === 'object' ? b.macro_and_logistics : undefined,
     executive_plan: plan ? { ...plan, session_rules: arr<string>(plan.session_rules).map(String) } : undefined,
-    gold_outlook: gold
+    gold_outlook: gold || goldQuote
       ? {
-          ...gold,
-          trend: String(gold.trend ?? ''),
-          action_note: String(gold.action_note ?? ''),
-          support: toNum(gold.support),
-          resistance: toNum(gold.resistance),
+          ...(gold || {}),
+          ...(gold ? {} : {
+            trend: 'غير واضح',
+            last_price: toNum(goldQuote?.price),
+            action_note: `آخر سعر متاح لـ XAUUSD: ${toText(goldQuote?.price, 'غير متاح')}. الدعم والمقاومة يحتاجوا بيانات إضافية.`,
+          }),
+          trend: toText(gold?.trend, 'غير واضح'),
+          action_note: toText(
+            gold?.action_note,
+            goldQuote
+              ? `آخر سعر متاح لـ XAUUSD: ${toText(goldQuote.price, 'غير متاح')}. الدعم والمقاومة يحتاجوا بيانات إضافية.`
+              : 'آخر سعر متاح لـ XAUUSD غير متاح؛ استنى قراءة موثوقة.',
+          ),
+          last_price: toNum(gold?.last_price ?? goldQuote?.price),
+          support: toNum(gold?.support),
+          resistance: toNum(gold?.resistance),
+          bottom_status: toText(gold?.bottom_status),
+          buy_zone: toText(gold?.buy_zone),
         }
       : undefined,
+    market_scenario: {
+      plus_2_pct: toText(scenario.plus_2_pct, 'لو EGAL ارتد +2%: خفف 15–20% لبناء كاش، وقيّم نوع الارتداد.'),
+      minus_2_pct: toText(scenario.minus_2_pct, 'لو السوق نزل -2%: ممنوع البيع عشان الخسارة الورقية متبقاش حقيقية.'),
+      bounce_assessment: toText(scenario.bounce_assessment, 'قيّم الارتداد من الحجم والإغلاق فوق المقاومة، مش من النسبة وحدها.'),
+    },
+    short_selling_radar: {
+      launch_date: toText(shortRadar.launch_date, '2026-12-17'),
+      firms_count: toNum(shortRadar.firms_count) ?? 10,
+      firms: firmNames.length ? firmNames : ['العربي الأفريقي', 'هيرميس'],
+      summary: toText(shortRadar.summary, 'انطلاق الخميس 17 ديسمبر مع 10 شركات مرخصة، منهم العربي الأفريقي وهيرميس.'),
+      portfolio_impact: toText(shortRadar.portfolio_impact, 'راقب ضغط البيع على أسهم المحفظة؛ 310 سهم EGAL في مباشر غير قابلة للإقراض.'),
+    },
     domino_insights: arr<any>(b.domino_insights).map((d) => ({
       ...d,
       news: String(d.news ?? ''),
@@ -206,10 +253,13 @@ function normalizeBriefing(raw: any): DailyBriefing {
         thesis: String(c.thesis ?? ''),
         entry_zone: c.entry_zone !== undefined && c.entry_zone !== null ? String(c.entry_zone) : undefined,
         current_price: toNum(c.current_price),
+        change_pct: toNum(c.change_pct),
         rsi: toNum(c.rsi),
         rvol: toNum(c.rvol),
         ema21: toNum(c.ema21),
         ema55: toNum(c.ema55),
+        ema20: toNum(c.ema20),
+        ema50: toNum(c.ema50),
         atr: toNum(c.atr),
         shakeout_level: toNum(c.shakeout_level),
         stop: toNum(c.stop),
@@ -272,6 +322,7 @@ function GazetteViewInner() {
   const [briefings, setBriefings] = useState<DailyBriefing[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDate, setSelectedDate] = useState<string>('');
+  const [selectedBriefingId, setSelectedBriefingId] = useState('');
   const [quickFilter, setQuickFilter] = useState<QuickFilter>('all');
   const [gazetteSection, setGazetteSection] = useState<'frontpage' | 'macro' | 'stocks'>('frontpage');
   const [morningSection, setMorningSection] = useState<'plan' | 'news' | 'commodities'>('plan');
@@ -293,7 +344,9 @@ function GazetteViewInner() {
     const unsub = onSnapshot(
       q,
       (snap) => {
-        const rows = snap.docs.map((d) => normalizeBriefing({ id: d.id, ...d.data() }));
+        const rows = snap.docs
+          .map((d) => normalizeBriefing({ id: d.id, ...d.data() }))
+          .sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
         setBriefings(rows);
         setLoading(false);
       },
@@ -324,7 +377,15 @@ function GazetteViewInner() {
   }, [availableDates, selectedDate]);
 
   const activeBriefing = useMemo(
-    () => filteredByType.find((b) => b.date === selectedDate) || filteredByType[0] || null,
+    () =>
+      filteredByType.find((briefing) => briefing.id === selectedBriefingId && briefing.date === selectedDate) ||
+      filteredByType.find((briefing) => briefing.date === selectedDate) ||
+      filteredByType[0] ||
+      null,
+    [filteredByType, selectedDate, selectedBriefingId]
+  );
+  const sameDateBriefings = useMemo(
+    () => filteredByType.filter((briefing) => briefing.date === selectedDate),
     [filteredByType, selectedDate]
   );
 
@@ -420,6 +481,8 @@ function GazetteViewInner() {
             {/* Technical Chips */}
             {(card.regime ||
               card.rs_vs_egx30 ||
+              card.ema20 !== undefined ||
+              card.ema50 !== undefined ||
               card.ema21 !== undefined ||
               card.ema55 !== undefined ||
               card.atr !== undefined ||
@@ -435,9 +498,10 @@ function GazetteViewInner() {
                     RS vs EGX30: {card.rs_vs_egx30}
                   </span>
                 )}
-                {(card.ema21 !== undefined || card.ema55 !== undefined) && (
+                {(card.ema20 !== undefined || card.ema50 !== undefined || card.ema21 !== undefined || card.ema55 !== undefined) && (
                   <span className="px-2 py-1 rounded-lg bg-sky-500/10 text-sky-700 dark:text-sky-300 font-mono-num" dir="ltr">
-                    EMA21/55: {card.ema21 ?? '—'} / {card.ema55 ?? '—'}
+                    EMA{card.ema20 !== undefined || card.ema50 !== undefined ? '20/50' : '21/55'}:{' '}
+                    {card.ema20 ?? card.ema21 ?? '—'} / {card.ema50 ?? card.ema55 ?? '—'}
                   </span>
                 )}
                 {card.atr !== undefined && (
@@ -527,18 +591,6 @@ function GazetteViewInner() {
         <div className="grid grid-cols-2 gap-1.5">
           <button
             type="button"
-            onClick={() => setSubTab('evening_gazette')}
-            className={`py-3 px-3 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all ${
-              subTab === 'evening_gazette'
-                ? 'bg-slate-900 dark:bg-indigo-600 text-white shadow-md'
-                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-            }`}
-          >
-            <Moon className="w-4 h-4 text-amber-400 shrink-0" />
-            <span className="truncate">{t('Evening Gazette (9:00 PM)', 'جريدة الإغلاق (9:00 م)')}</span>
-          </button>
-          <button
-            type="button"
             onClick={() => setSubTab('morning_brief')}
             className={`py-3 px-3 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all ${
               subTab === 'morning_brief'
@@ -547,7 +599,19 @@ function GazetteViewInner() {
             }`}
           >
             <Sun className="w-4 h-4 shrink-0" />
-            <span className="truncate">{t('Morning Brief (9:20 AM)', 'بريف العمليات (9:20 ص)')}</span>
+            <span className="truncate">{t('Session Brief & Operations', 'بريف الجلسة والعمليات')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('evening_gazette')}
+            className={`py-3 px-3 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all ${
+              subTab === 'evening_gazette'
+                ? 'bg-slate-900 dark:bg-indigo-600 text-white shadow-md'
+                : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Moon className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="truncate">{t('Closing Gazette (8:30 PM)', 'جريدة الإغلاق (8:30 م)')}</span>
           </button>
         </div>
 
@@ -560,7 +624,10 @@ function GazetteViewInner() {
                 <button
                   key={d}
                   type="button"
-                  onClick={() => setSelectedDate(d)}
+                  onClick={() => {
+                    setSelectedDate(d);
+                    setSelectedBriefingId('');
+                  }}
                   dir="ltr"
                   className={`shrink-0 px-3 py-1 rounded-xl text-[11px] font-black font-mono-num border transition ${
                     d === activeBriefing?.date
@@ -575,7 +642,10 @@ function GazetteViewInner() {
             {availableDates.length > 1 && (
               <select
                 value={activeBriefing?.date || ''}
-                onChange={(e) => setSelectedDate(e.target.value)}
+                onChange={(e) => {
+                  setSelectedDate(e.target.value);
+                  setSelectedBriefingId('');
+                }}
                 dir="ltr"
                 aria-label={t('Select archived briefing date', 'اختيار تاريخ التقرير')}
                 className="shrink-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1 text-[11px] font-black font-mono-num text-slate-700 dark:text-slate-200"
@@ -587,6 +657,25 @@ function GazetteViewInner() {
                 ))}
               </select>
             )}
+          </div>
+        )}
+        {sameDateBriefings.length > 1 && (
+          <div className="flex items-center gap-2 overflow-x-auto px-1 pb-1 [&::-webkit-scrollbar]:hidden">
+            <span className="shrink-0 text-[10px] font-black text-slate-500">{t('Issue:', 'الإصدار:')}</span>
+            {sameDateBriefings.map((briefing) => (
+              <button
+                key={briefing.id}
+                type="button"
+                onClick={() => setSelectedBriefingId(briefing.id)}
+                className={`shrink-0 rounded-lg border px-2.5 py-1 text-[10px] font-black transition ${
+                  activeBriefing?.id === briefing.id
+                    ? 'border-indigo-500 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                }`}
+              >
+                {briefing.edition_label || briefing.mode || t('Session issue', 'إصدار الجلسة')}
+              </button>
+            ))}
           </div>
         )}
       </div>
@@ -603,8 +692,8 @@ function GazetteViewInner() {
           </div>
           <h3 className="text-base font-black text-slate-800 dark:text-white">
             {subTab === 'evening_gazette'
-              ? t('No Evening Gazette published yet', 'لا يوجد تقرير منشور بعد لجريدة الإغلاق (9:00 م)')
-              : t('No Morning Brief published yet', 'لا يوجد تقرير منشور بعد لبريف العمليات (9:20 ص)')}
+            ? t('No Evening Gazette published yet', 'لا يوجد تقرير منشور بعد لجريدة الإغلاق (8:30 م)')
+            : t('No Session Brief published yet', 'لا يوجد تقرير منشور بعد لبريف الجلسة والعمليات')}
           </h3>
           <p className="text-xs font-bold text-slate-500 dark:text-slate-400 leading-relaxed max-w-md mx-auto">
             {t('Once your AI agent posts the daily report to ', 'عند إرسال وكيل الذكاء الاصطناعي التقرير اليومي إلى ')}
@@ -616,6 +705,23 @@ function GazetteViewInner() {
         </div>
       ) : (
         <div className="space-y-4">
+      {subTab === 'morning_brief' && (
+        <div className="flex items-center gap-2 rounded-2xl border border-indigo-500/25 bg-indigo-500/10 px-4 py-3">
+          <span className="text-[10px] font-black uppercase tracking-wide text-indigo-600 dark:text-indigo-300">
+            {t('Session edition', 'إصدار الجلسة')}
+          </span>
+          <span className="rounded-lg bg-indigo-600 px-2.5 py-1 text-xs font-black text-white">
+            {activeBriefing.edition_label ||
+              (activeBriefing.mode === 'pre_open'
+                ? 'قبل الافتتاح 8:00 ص'
+                : activeBriefing.mode === 'pre_auction'
+                  ? 'قرار ما قبل المزاد 2:00 م'
+                  : activeBriefing.mode === 'morning_brief'
+                    ? 'إفصاحات 9:30 ص'
+                    : 'بريف الجلسة والعمليات')}
+          </span>
+        </div>
+      )}
           {/* 1. EXECUTIVE PLAN & SESSION RULES (Top of Page, Backward-Compatible) */}
           {activeBriefing.executive_plan && (
             <ExecutivePlanCard
@@ -624,6 +730,34 @@ function GazetteViewInner() {
               t={t}
             />
           )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+            <section className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-4 space-y-2.5">
+              <h3 className="text-xs font-black text-amber-800 dark:text-amber-200">
+                {t('Session Scenario (+2% / -2%)', 'سيناريو الجلسة (+2% / -2%)')}
+              </h3>
+              <p className="text-xs font-bold leading-relaxed text-slate-700 dark:text-slate-200">
+                <b dir="ltr">+2%:</b> {activeBriefing.market_scenario?.plus_2_pct}
+              </p>
+              <p className="text-xs font-bold leading-relaxed text-slate-700 dark:text-slate-200">
+                <b dir="ltr">-2%:</b> {activeBriefing.market_scenario?.minus_2_pct}
+              </p>
+              <p className="text-[11px] font-medium leading-relaxed text-slate-600 dark:text-slate-300">
+                {activeBriefing.market_scenario?.bounce_assessment}
+              </p>
+            </section>
+            <section className="rounded-2xl border border-sky-500/30 bg-sky-500/10 p-4 space-y-2.5">
+              <h3 className="text-xs font-black text-sky-800 dark:text-sky-200">
+                {t('Short Selling Radar (Dec 17)', 'رادار الشورت سيلينج (17 ديسمبر)')}
+              </h3>
+              <p className="text-xs font-bold leading-relaxed text-slate-700 dark:text-slate-200">
+                {activeBriefing.short_selling_radar?.summary}
+              </p>
+              <p className="text-[11px] font-medium leading-relaxed text-slate-600 dark:text-slate-300">
+                {activeBriefing.short_selling_radar?.portfolio_impact}
+              </p>
+            </section>
+          </div>
 
           {/* 2. MARKET SUMMARY + SMART MONEY FLOWS CARD */}
           {activeBriefing.market_summary && (
@@ -1538,6 +1672,12 @@ function GoldOutlookBody({
         <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300">
           {t('Trend:', 'الاتجاه:')} {outlook.trend}
         </span>
+      {outlook.last_price !== undefined && (
+        <span className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-300">
+          {t('Last available price:', 'آخر سعر متاح:')}{' '}
+          <span dir="ltr" className="font-mono-num">{fmtNum(outlook.last_price)}</span>
+        </span>
+      )}
         {outlook.support !== undefined && (
           <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200">
             <span>{t('Support:', 'دعم:')}</span>{' '}
@@ -1551,6 +1691,16 @@ function GoldOutlookBody({
           </span>
         )}
       </div>
+      {outlook.bottom_status && (
+        <p className="font-black text-slate-700 dark:text-slate-200">
+          {t('Bottom check:', 'هل عمل قاع؟')} {outlook.bottom_status}
+        </p>
+      )}
+      {outlook.buy_zone && (
+        <p className="font-bold text-slate-600 dark:text-slate-300">
+          {t('Potential buy zone:', 'منطقة الشراء المحتملة:')} {outlook.buy_zone}
+        </p>
+      )}
       <p className="font-bold text-slate-600 dark:text-slate-300 leading-relaxed">{outlook.action_note}</p>
     </div>
   );
@@ -1839,8 +1989,6 @@ function CommoditiesMacroGrid({
     { label: t('Aluminum (LME)', 'الألومنيوم (LME)'), q: data.lme_aluminum },
     { label: t('Urea', 'اليوريا'), q: data.urea },
     { label: t('Brent Crude', 'خام برنت'), q: data.brent },
-    { label: t('Gold (XAUUSD)', 'الذهب (XAUUSD)'), q: data.gold_xauusd },
-    { label: t('Gold 24K (EGP)', 'ذهب عيار 24 (ج.م)'), q: data.gold_egp_24k },
     data.usd_egp
       ? {
           label: t('USD / EGP', 'الدولار / الجنيه'),

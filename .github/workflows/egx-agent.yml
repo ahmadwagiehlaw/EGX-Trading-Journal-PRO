@@ -4,9 +4,16 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "pre_open | morning_brief | intraday_alert | pre_auction | evening_gazette"
+        description: "اختيار إصدار دينامو"
+        type: choice
         required: true
         default: "evening_gazette"
+        options:
+          - pre_open
+          - morning_brief
+          - intraday_alert
+          - pre_auction
+          - evening_gazette
   schedule:
     # 8:00 AM & 9:30 AM Cairo (06:00, 07:30 UTC) Sun-Thu
     - cron: "0 6 * * 0-4"
@@ -31,5 +38,5 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          FORCE_MODE: ${{ github.event.inputs.mode }}
+          MODE: ${{ github.event.inputs.mode }}
         run: python3 agent/egx_agent.py

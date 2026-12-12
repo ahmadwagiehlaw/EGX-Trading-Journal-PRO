@@ -67,11 +67,14 @@ export interface BriefingStockCard {
   portfolio_status?: 'holding' | 'watchlist';
   action: StockAction;
   current_price?: number;
+  change_pct?: number;
   regime?: string;
   rsi?: number;
   rs_vs_egx30?: string;
   ema21?: number;
   ema55?: number;
+  ema20?: number;
+  ema50?: number;
   atr?: number;
   rvol?: number;
   shakeout_level?: number;
@@ -87,9 +90,26 @@ export interface BriefingStockCard {
 
 export interface GoldOutlook {
   trend: string;
+  last_price?: number;
   support?: number;
   resistance?: number;
+  bottom_status?: string;
+  buy_zone?: string;
   action_note: string;
+}
+
+export interface MarketScenario {
+  plus_2_pct: string;
+  minus_2_pct: string;
+  bounce_assessment: string;
+}
+
+export interface ShortSellingRadar {
+  launch_date: string;
+  firms_count: number;
+  firms: string[];
+  summary: string;
+  portfolio_impact: string;
 }
 
 export interface ExecutivePlan {
@@ -110,6 +130,9 @@ export interface DailyBriefing {
   id: string;
   date: string; // YYYY-MM-DD
   type: BriefingType;
+  mode?: string;
+  edition_key?: string;
+  edition_label?: string;
   title?: string;
   executive_plan?: ExecutivePlan;
   market_summary?: MarketSummary;
@@ -118,6 +141,8 @@ export interface DailyBriefing {
   macro_and_logistics?: MacroAndLogistics;
   domino_insights?: DominoInsight[];
   rumor_radar?: RumorRadarItem[];
+  market_scenario?: MarketScenario;
+  short_selling_radar?: ShortSellingRadar;
   stock_cards?: BriefingStockCard[];
   gold_outlook?: GoldOutlook;
   audit_note?: string;
